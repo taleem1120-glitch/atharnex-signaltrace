@@ -94,3 +94,28 @@ def test_case_id_length_limit(sample):
 def test_record_serialization_is_stable(sample):
     r=inspect_file(sample)
     assert digest_json({k:v for k,v in r.items() if k!='record_sha256'})==r['record_sha256']
+
+
+def test_duplicate_json_fields_rejected(tmp_path):
+    path = tmp_path / 'ambiguous.json'
+    path.write_text('{"outer":{"digest":"one","digest":"two"}}')
+    with pytest.raises(EvidenceError, match='Duplicate JSON field'):
+        load_json(path)
+
+
+def test_cli_will_not_overwrite_evidence_or_existing_reports(sample, tmp_path, monkeypatch):
+    from signaltrace import main
+
+    original = sample.read_bytes()
+    report = tmp_path / 'report.json'
+    monkeypatch.setattr('sys.argv', ['signaltrace', 'inspect', str(sample), '--output', str(report)])
+    main()
+    assert verify_record(sample, load_json(report))['verified']
+    existing = report.read_bytes()
+    for target in (sample, report):
+        monkeypatch.setattr('sys.argv', ['signaltrace', 'inspect', str(sample), '--output', str(target)])
+        with pytest.raises(SystemExit) as error:
+            main()
+        assert error.value.code == 2
+    assert sample.read_bytes() == original
+    assert report.read_bytes() == existing

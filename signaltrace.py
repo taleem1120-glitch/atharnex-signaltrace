@@ -214,11 +214,35 @@ def verify_case_manifest(manifest: Any) -> bool:
     except (EvidenceError, ValueError, TypeError): return False
 
 
+def _unique_json_fields(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise EvidenceError('Duplicate JSON field in report.')
+        result[key] = value
+    return result
+
+
+def _reject_json_constant(value):
+    raise EvidenceError(f'Invalid JSON constant: {value}')
+
+
 def load_json(path: str | Path) -> Any:
     p = _regular_path(path)
-    if p.stat().st_size > MAX_REPORT_BYTES: raise EvidenceError('JSON report exceeds limit.')
-    with p.open('r', encoding='utf-8') as stream:
-        return json.load(stream, parse_constant=lambda s: (_ for _ in ()).throw(EvidenceError(f'Invalid JSON constant: {s}')))
+    flags = (os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0)
+             | getattr(os, 'O_NONBLOCK', 0) | getattr(os, 'O_BINARY', 0))
+    with os.fdopen(os.open(p, flags), 'rb') as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_REPORT_BYTES:
+            raise EvidenceError('Expected a regular JSON report within the byte limit.')
+        data = stream.read(MAX_REPORT_BYTES + 1)
+    if len(data) > MAX_REPORT_BYTES:
+        raise EvidenceError('JSON report exceeds limit.')
+    try:
+        return json.loads(data.decode('utf-8'), object_pairs_hook=_unique_json_fields,
+                          parse_constant=_reject_json_constant)
+    except RecursionError as exc:
+        raise EvidenceError('JSON report nesting exceeds the parser limit.') from exc
 
 
 def main() -> None:
@@ -233,8 +257,11 @@ def main() -> None:
         if args.command == 'inspect':
             result = inspect_file(args.file, evidence_label=args.label, acquisition_note=args.note)
             rendered = json.dumps(result, indent=2, ensure_ascii=False)
-            if args.output: Path(args.output).write_text(rendered+'\n', encoding='utf-8')
-            else: print(rendered)
+            if args.output:
+                with Path(args.output).open('x', encoding='utf-8') as output:
+                    output.write(rendered + '\n')
+            else:
+                print(rendered)
         elif args.command == 'verify':
             verdict = verify_record(args.file, load_json(args.record)); print(json.dumps(verdict,indent=2))
             if not verdict['verified']: raise SystemExit(1)
