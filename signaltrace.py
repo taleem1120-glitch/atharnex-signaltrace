@@ -10,6 +10,7 @@ import mimetypes
 import os
 import re
 import stat
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -46,31 +47,52 @@ def _regular_path(path: str | Path) -> Path:
     return p
 
 
-def sha256_file(path: str | Path) -> str:
-    p = _regular_path(path)
+def _file_identity(info):
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+@contextmanager
+def _stable_evidence(path: str | Path):
+    path = _regular_path(path)
+    flags = (os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0)
+             | getattr(os, 'O_NONBLOCK', 0) | getattr(os, 'O_BINARY', 0))
+    with os.fdopen(os.open(path, flags), 'rb') as stream:
+        opened = os.fstat(stream.fileno())
+        if not stat.S_ISREG(opened.st_mode) or opened.st_size > MAX_EVIDENCE_BYTES:
+            raise EvidenceError('Opened object must be a regular file within the evidence size limit.')
+        identity = _file_identity(opened)
+        if identity != _file_identity(path.lstat()):
+            raise EvidenceError('Evidence path changed before collection.')
+        yield stream, opened
+        if identity != _file_identity(os.fstat(stream.fileno())) or identity != _file_identity(path.lstat()):
+            raise EvidenceError('Evidence changed during collection. Do not issue an integrity record.')
+
+
+def _hash_stream(stream, expected_size: int) -> str:
     h = hashlib.sha256()
-    with p.open('rb') as stream:
-        start = os.fstat(stream.fileno())
-        if not stat.S_ISREG(start.st_mode):
-            raise EvidenceError('Opened object is not a regular file.')
-        if start.st_size > MAX_EVIDENCE_BYTES:
-            raise EvidenceError('File exceeds evidence size limit.')
-        count = 0
-        for chunk in iter(lambda: stream.read(CHUNK_SIZE), b''):
-            count += len(chunk)
-            if count > MAX_EVIDENCE_BYTES:
-                raise EvidenceError('File grew beyond evidence size limit.')
-            h.update(chunk)
-        end = os.fstat(stream.fileno())
-        if (start.st_dev, start.st_ino, start.st_size, start.st_mtime_ns, start.st_ctime_ns) != (end.st_dev, end.st_ino, end.st_size, end.st_mtime_ns, end.st_ctime_ns) or count != start.st_size:
-            raise EvidenceError('Evidence changed during hashing. Do not issue an integrity record.')
+    count = 0
+    for chunk in iter(lambda: stream.read(CHUNK_SIZE), b''):
+        count += len(chunk)
+        if count > expected_size:
+            raise EvidenceError('Evidence grew during hashing.')
+        h.update(chunk)
+    if count != expected_size:
+        raise EvidenceError('Evidence size changed during hashing.')
     return h.hexdigest()
+
+
+def sha256_file(path: str | Path) -> str:
+    with _stable_evidence(path) as (stream, info):
+        return _hash_stream(stream, info.st_size)
 
 
 def detect_signature(path: Path) -> dict:
     """Detect limited container signatures; do not infer authenticity or tampering."""
-    with path.open('rb') as stream:
-        head = stream.read(32)
+    with _stable_evidence(path) as (stream, _):
+        return _header_signature(stream.read(32), Path(path).name)
+
+
+def _header_signature(head: bytes, filename: str) -> dict:
     kind = 'unknown'
     if head.startswith(b'\xff\xd8\xff'): kind = 'JPEG'
     elif head.startswith(b'\x89PNG\r\n\x1a\n'): kind = 'PNG'
@@ -81,16 +103,22 @@ def detect_signature(path: Path) -> dict:
         kind = {b'WAVE':'WAV', b'AVI ':'AVI', b'WEBP':'WebP'}[head[8:12]]
     elif len(head) >= 12 and head[4:8] == b'ftyp': kind = 'ISO base media (MP4/HEIF family)'
     elif head.startswith(b'\x1a\x45\xdf\xa3'): kind = 'EBML (Matroska/WebM family)'
-    ext_guess = mimetypes.guess_type(path.name)[0]
+    ext_guess = mimetypes.guess_type(filename)[0]
     return {'detected_header_family': kind, 'extension_mime_guess': ext_guess,
             'limitations': 'Header signatures and extensions cannot establish authenticity, codec validity, or manipulation.'}
 
 
-def _media_metadata(path: Path) -> dict:
-    metadata: dict[str, Any] = {'signature': detect_signature(path)}
+def _media_metadata(stream, filename: str) -> dict:
+    stream.seek(0)
+    metadata: dict[str, Any] = {'signature': _header_signature(stream.read(32), filename)}
+    stream.seek(0)
     try:
-        from PIL import Image, ExifTags, ImageFile
-        with Image.open(path) as im:
+        from PIL import Image, ExifTags
+    except ImportError:
+        metadata['image_inspection'] = 'Skipped: Pillow not installed.'
+        return metadata
+    try:
+        with Image.open(stream) as im:
             metadata['image'] = {'format': im.format, 'width': im.width,
                                  'height': im.height, 'mode': im.mode,
                                  'frames_reported': getattr(im, 'n_frames', 1),
@@ -98,19 +126,17 @@ def _media_metadata(path: Path) -> dict:
             tags = im.getexif()
             blocked = {'GPSInfo', 'BodySerialNumber', 'CameraSerialNumber', 'OwnerName', 'Artist', 'UserComment', 'MakerNote'}
             metadata['image']['exif_tag_names_present'] = sorted(str(ExifTags.TAGS.get(k,k)) for k in tags if str(ExifTags.TAGS.get(k,k)) not in blocked)
-    except ImportError:
-        metadata['image_inspection'] = 'Skipped: Pillow not installed.'
-    except (OSError, ValueError, SyntaxError, TypeError):
+    except (OSError, ValueError, SyntaxError, TypeError, Image.DecompressionBombError):
         metadata['image_inspection'] = 'No recognizable image metadata.'
     return metadata
 
 
 def inspect_file(path: str | Path, *, evidence_label: str | None = None,
                  acquisition_note: str = 'Not provided', acquired_at_utc: str | None = None) -> dict:
-    p = _regular_path(path)
-    fingerprint = sha256_file(p)
-    info = p.stat()
-    # We avoid asserting stat proves stability across a second (metadata) read.
+    p = Path(path)
+    with _stable_evidence(p) as (stream, info):
+        fingerprint = _hash_stream(stream, info.st_size)
+        metadata = _media_metadata(stream, p.name)
     label = evidence_label if evidence_label is not None else p.name
     if len(label) > 300 or len(acquisition_note) > 4000:
         raise EvidenceError('Label or note exceeds length limit.')
@@ -120,7 +146,7 @@ def inspect_file(path: str | Path, *, evidence_label: str | None = None,
             'filesystem_mtime_utc': datetime.fromtimestamp(info.st_mtime, tz=timezone.utc).isoformat(),
             'filesystem_mtime_is_untrusted': True,
             'acquisition': {'note': acquisition_note, 'acquired_at_utc_user_supplied': acquired_at_utc},
-            'metadata': _media_metadata(p),
+            'metadata': metadata,
             'limitations': ['Content hashes verify equality, not authenticity or origin.',
                             'Untrusted file timestamps and self-reported acquisition data are not independently verified.',
                             'Header signatures cannot establish manipulation.',
@@ -146,9 +172,9 @@ def verify_record(path: str | Path, record: dict) -> dict:
     record = _validate_record(record)
     record_core = {k:v for k,v in record.items() if k != 'record_sha256'}
     intact = digest_json(record_core) == record['record_sha256']
-    p = _regular_path(path)
-    actual = sha256_file(p)
-    size_ok = p.stat().st_size == record['size_bytes']
+    with _stable_evidence(path) as (stream, info):
+        actual = _hash_stream(stream, info.st_size)
+        size_ok = info.st_size == record['size_bytes']
     return {'record_integrity_matches': intact,
             'file_sha256_matches': actual == record['sha256'],
             'file_size_matches': size_ok,

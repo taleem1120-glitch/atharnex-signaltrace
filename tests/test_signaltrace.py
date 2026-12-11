@@ -119,3 +119,33 @@ def test_cli_will_not_overwrite_evidence_or_existing_reports(sample, tmp_path, m
         assert error.value.code == 2
     assert sample.read_bytes() == original
     assert report.read_bytes() == existing
+
+
+def test_path_replacement_during_metadata_rejects_integrity_record(sample, tmp_path, monkeypatch):
+    import signaltrace
+
+    original_metadata = signaltrace._media_metadata
+    replacement = tmp_path / 'replacement.png'
+    replacement.write_bytes(b'\x89PNG\r\n\x1a\nreplacement')
+
+    def swap(stream, filename):
+        replacement.replace(sample)
+        assert stream.read(1) == b''
+        return original_metadata(stream, filename)
+
+    monkeypatch.setattr(signaltrace, '_media_metadata', swap)
+    with pytest.raises(EvidenceError, match='changed during collection'):
+        inspect_file(sample)
+
+
+def test_in_place_change_during_metadata_rejects_integrity_record(sample, monkeypatch):
+    import signaltrace
+
+    def mutate(stream, filename):
+        with sample.open('ab') as outfile:
+            outfile.write(b'changed')
+        return {}
+
+    monkeypatch.setattr(signaltrace, '_media_metadata', mutate)
+    with pytest.raises(EvidenceError, match='changed during collection'):
+        inspect_file(sample)
