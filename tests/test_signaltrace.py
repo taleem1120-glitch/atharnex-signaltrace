@@ -42,7 +42,11 @@ def test_empty_file(tmp_path):
     p=tmp_path/'empty';p.write_bytes(b'')
     assert verify_record(p,inspect_file(p))['verified']
 def test_symlink_rejected(sample,tmp_path):
-    link=tmp_path/'link';link.symlink_to(sample)
+    link = tmp_path / 'link'
+    try:
+        link.symlink_to(sample)
+    except PermissionError:
+        pytest.skip('The OS denies creating symlinks for this runner.')
     with pytest.raises(EvidenceError):inspect_file(link)
 def test_directory_rejected(tmp_path):
     with pytest.raises(EvidenceError):sha256_file(tmp_path)
@@ -129,7 +133,10 @@ def test_path_replacement_during_metadata_rejects_integrity_record(sample, tmp_p
     replacement.write_bytes(b'\x89PNG\r\n\x1a\nreplacement')
 
     def swap(stream, filename):
-        replacement.replace(sample)
+        try:
+            replacement.replace(sample)
+        except PermissionError:
+            pytest.skip('The OS denies replacing an open evidence path.')
         assert stream.read(1) == b''
         return original_metadata(stream, filename)
 

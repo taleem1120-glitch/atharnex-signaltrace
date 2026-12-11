@@ -65,3 +65,13 @@ MIT (see [LICENSE](LICENSE)).
 ### Verifying a retained audit checkpoint
 
 Run `python signaltrace.py verify-audit AUDIT.json --expected-head SHA256` with the head supplied separately by the custodian or a trusted checkpoint store. This verifies the full chain and requires the final digest to match the supplied value. It detects a valid-looking rewritten or shortened chain when the trusted checkpoint is still available. Without the optional argument the audit check retains its original internal-consistency behavior. The checkpoint digest does not identify an operator or create a signature by itself.
+
+### Signed audit checkpoints
+
+Use `signed_checkpoint.py` for scoped Ed25519 signatures. Provision an operator key out of band and retain its encrypted PKCS#8 private PEM in the operator's protected storage. Prepare a trusted, separately delivered JSON registry. Each entry has an `operator_id`, the SHA-256 `key_id` of the raw 32-byte Ed25519 public key, `public_key_pem` as SPKI PEM, `scopes` as a list of case identifiers, role `checkpoint_signer` and status `active` or `revoked`.
+
+- Sign on the private workstation using `python signed_checkpoint.py sign AUDIT.json TRUST.json CASE_ID ENCRYPTED_KEY.pem NEW_CHECKPOINT.json`. The CLI prompts locally for the passphrase, exclusively creates the checkpoint and derives the operator label from the provisioned key.
+- Verify using `python signed_checkpoint.py verify AUDIT.json TRUST.json CASE_ID CHECKPOINT.json`. If an independent custodian has the latest head, add `--expected-head SHA256` to reject a valid but older checkpoint and log.
+- Rotate by provisioning a new key entry and removing or marking the old entry revoked. Redistribute the updated registry through the independent trusted channel. Current-policy verification rejects signatures under a revoked key, including old checkpoints. Historical-time validation requires a separate trusted timestamp and policy.
+
+The signed body binds scope, operator, key, entry count and current audit digest. It provides key-holder attribution under the supplied registry. It does not authenticate browser sessions or individual audit entries, auto-distribute registry updates or establish a trusted signing time. Only use an independently administered registry.

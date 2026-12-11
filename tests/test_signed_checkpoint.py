@@ -1,0 +1,94 @@
+from copy import deepcopy
+from hashlib import sha256
+import json
+import sys
+
+import pytest
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+from signed_checkpoint import main, sign_checkpoint, verify_checkpoint
+from signaltrace import EvidenceError, build_audit
+
+
+def provision(operator):
+    key = Ed25519PrivateKey.generate()
+    public = key.public_key()
+    fingerprint = sha256(public.public_bytes(serialization.Encoding.Raw,
+                                             serialization.PublicFormat.Raw)).hexdigest()
+    return key, {'operator_id': operator, 'key_id': fingerprint, 'scopes': ['case-1'],
+                 'status': 'active', 'role': 'checkpoint_signer',
+                 'public_key_pem': public.public_bytes(
+                     serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo).decode()}
+
+
+def test_signed_checkpoint_and_verified_operator(tmp_path, monkeypatch, capsys):
+    key, entry = provision('examiner-a')
+    log = build_audit([{'action': 'collect'}, {'action': 'review'}])
+    checkpoint = sign_checkpoint(log, 'case-1', key, [entry])
+    assert verify_checkpoint(log, checkpoint, 'case-1', [entry])['operator_id'] == 'examiner-a'
+    for name, value in [('audit', log), ('trust', [entry]), ('checkpoint', checkpoint)]:
+        (tmp_path / name).write_text(json.dumps(value), encoding='utf-8')
+    monkeypatch.setattr(sys, 'argv', ['signed_checkpoint', 'verify', str(tmp_path / 'audit'),
+                        str(tmp_path / 'trust'), 'case-1', str(tmp_path / 'checkpoint')])
+    main()
+    assert json.loads(capsys.readouterr().out)['signature_verified'] is True
+
+
+def test_signed_checkpoint_closed_on_substitution_tampering_and_truncation():
+    key, entry = provision('examiner-a')
+    audit = build_audit([{'action': 'collect'}, {'action': 'review'}])
+    signed = sign_checkpoint(audit, 'case-1', key, [entry])
+    replaced = {**signed, 'operator_id': 'someone-else'}
+    forged = {**signed, 'signature': 'A' * 86 + '=='}
+    for log, checkpoint, scope, registry in [
+        (audit, replaced, 'case-1', [entry]),
+        (audit, forged, 'case-1', [entry]),
+        (audit, signed, 'case-2', [entry]),
+        (build_audit([{'action': 'collect'}]), signed, 'case-1', [entry]),
+        (audit, signed, 'case-1', [provision('untrusted')[1]]),
+    ]:
+        with pytest.raises(EvidenceError):
+            verify_checkpoint(log, checkpoint, scope, registry)
+    with pytest.raises(EvidenceError, match='retained latest head'):
+        verify_checkpoint(audit, signed, 'case-1', [entry], expected_head='a' * 64)
+
+
+def test_registry_rotation_and_revocation():
+    old, old_entry = provision('examiner-a')
+    new, new_entry = provision('examiner-a')
+    audit = build_audit([{'action': 'collect'}])
+    first = sign_checkpoint(audit, 'case-1', old, [old_entry])
+    registry = [{**deepcopy(old_entry), 'status': 'revoked'}, new_entry]
+    with pytest.raises(EvidenceError, match='revoked'):
+        verify_checkpoint(audit, first, 'case-1', registry)
+    with pytest.raises(EvidenceError, match='revoked'):
+        sign_checkpoint(audit, 'case-1', old, registry)
+    next_checkpoint = sign_checkpoint(audit, 'case-1', new, registry)
+    assert verify_checkpoint(audit, next_checkpoint, 'case-1', registry)['key_id'] == new_entry['key_id']
+
+
+def test_sign_cli_uses_encrypted_key_and_preserves_existing_checkpoint(tmp_path, monkeypatch):
+    key, entry = provision('examiner-a')
+    password = b'synthetic signer test passphrase'
+    log = build_audit([{'action': 'collect'}])
+    audit = tmp_path / 'audit.json'
+    registry = tmp_path / 'registry.json'
+    key_path = tmp_path / 'key.pem'
+    output = tmp_path / 'checkpoint.json'
+    audit.write_text(json.dumps(log), encoding='utf-8')
+    registry.write_text(json.dumps([entry]), encoding='utf-8')
+    key_path.write_bytes(key.private_bytes(serialization.Encoding.PEM,
+        serialization.PrivateFormat.PKCS8, serialization.BestAvailableEncryption(password)))
+    monkeypatch.setattr(sys.stdin, 'isatty', lambda: True)
+    monkeypatch.setattr(sys.stderr, 'isatty', lambda: True)
+    monkeypatch.setattr('getpass.getpass', lambda prompt: password.decode())
+    monkeypatch.setattr(sys, 'argv', ['signed_checkpoint', 'sign', str(audit), str(registry),
+                                     'case-1', str(key_path), str(output)])
+    main()
+    original = output.read_bytes()
+    assert verify_checkpoint(log, json.loads(original), 'case-1', [entry])['operator_id'] == 'examiner-a'
+    with pytest.raises(SystemExit) as failure:
+        main()
+    assert failure.value.code == 1
+    assert output.read_bytes() == original
