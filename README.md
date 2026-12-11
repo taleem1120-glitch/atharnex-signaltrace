@@ -61,3 +61,7 @@ Before any commercial or court-facing use: add signed provenance, externally anc
 ## License
 
 MIT (see [LICENSE](LICENSE)).
+
+### Verifying a retained audit checkpoint
+
+Run `python signaltrace.py verify-audit AUDIT.json --expected-head SHA256` with the head supplied separately by the custodian or a trusted checkpoint store. This verifies the full chain and requires the final digest to match the supplied value. It detects a valid-looking rewritten or shortened chain when the trusted checkpoint is still available. Without the optional argument the audit check retains its original internal-consistency behavior. The checkpoint digest does not identify an operator or create a signature by itself.

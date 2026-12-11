@@ -196,7 +196,12 @@ def build_audit(events: list[dict]) -> dict:
             'limitations': 'Not tamper-proof without an independently trusted signed or externally anchored head.'}
 
 
-def verify_audit(log: Any) -> bool:
+def verify_audit(log: Any, *, expected_head: str | None = None) -> bool:
+    """Check the chain and, when supplied, its independently retained digest."""
+    if expected_head is not None and (
+        not isinstance(expected_head, str) or not HEX64.fullmatch(expected_head)
+    ):
+        return False
     if not isinstance(log, dict) or log.get('schema') != 'atharnex.signaltrace.audit.v0.2': return False
     entries = log.get('entries')
     if not isinstance(entries, list) or len(entries) > MAX_MANIFEST_ITEMS: return False
@@ -208,7 +213,7 @@ def verify_audit(log: Any) -> bool:
             prev = digest_json({'sequence':i, 'previous_sha256':prev, 'event':entry['event']})
             if entry['entry_sha256'] != prev: return False
     except (TypeError, ValueError): return False
-    return prev == log.get('head_sha256')
+    return prev == log.get('head_sha256') and (expected_head is None or prev == expected_head)
 
 
 def build_case_manifest(case_id: str, records: list[dict], *, note: str = '') -> dict:
@@ -278,6 +283,7 @@ def main() -> None:
     b = sub.add_parser('verify'); b.add_argument('file'); b.add_argument('record')
     c = sub.add_parser('verify-case'); c.add_argument('manifest')
     d = sub.add_parser('verify-audit'); d.add_argument('audit')
+    d.add_argument('--expected-head', metavar='SHA256', help='Independently retained audit head')
     args = parser.parse_args()
     try:
         if args.command == 'inspect':
@@ -295,7 +301,11 @@ def main() -> None:
             ok = verify_case_manifest(load_json(args.manifest)); print(json.dumps({'manifest_verified':ok}));
             if not ok: raise SystemExit(1)
         else:
-            ok = verify_audit(load_json(args.audit)); print(json.dumps({'audit_verified':ok}));
+            ok = verify_audit(load_json(args.audit), expected_head=args.expected_head)
+            result = {'audit_verified': ok}
+            if args.expected_head is not None:
+                result['trusted_head_matches'] = ok
+            print(json.dumps(result))
             if not ok: raise SystemExit(1)
     except (EvidenceError, FileNotFoundError, OSError, ValueError, TypeError) as exc:
         parser.exit(2, f'Inspection error: {exc}\n')

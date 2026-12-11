@@ -149,3 +149,31 @@ def test_in_place_change_during_metadata_rejects_integrity_record(sample, monkey
     monkeypatch.setattr(signaltrace, '_media_metadata', mutate)
     with pytest.raises(EvidenceError, match='changed during collection'):
         inspect_file(sample)
+
+
+def test_pinned_audit_head_rejects_rebuilt_or_truncated_chains():
+    events = [{'action': 'collected'}, {'action': 'examined'}]
+    original = build_audit(events)
+    head = original['head_sha256']
+    assert verify_audit(original, expected_head=head)
+    for rewritten in (build_audit(events[:1]), build_audit([{'action': 'replaced'}, events[1]])):
+        assert verify_audit(rewritten)
+        assert not verify_audit(rewritten, expected_head=head)
+    assert not verify_audit(original, expected_head='invalid')
+
+
+def test_cli_pinned_head_reports_success_and_rejects_wrong_head(tmp_path, monkeypatch, capsys):
+    from signaltrace import main
+
+    audit = build_audit([{'action': 'collected'}])
+    path = tmp_path / 'audit.json'
+    path.write_text(json.dumps(audit), encoding='utf-8')
+    args = ['signaltrace', 'verify-audit', str(path), '--expected-head']
+    monkeypatch.setattr('sys.argv', [*args, audit['head_sha256']])
+    main()
+    assert json.loads(capsys.readouterr().out) == {'audit_verified': True, 'trusted_head_matches': True}
+    monkeypatch.setattr('sys.argv', [*args, '0' * 64])
+    with pytest.raises(SystemExit) as error:
+        main()
+    assert error.value.code == 1
+    assert json.loads(capsys.readouterr().out)['trusted_head_matches'] is False
