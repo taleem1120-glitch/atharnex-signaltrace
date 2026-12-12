@@ -12,6 +12,7 @@ import os
 import re
 import stat
 from contextlib import contextmanager
+from copy import deepcopy
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -190,7 +191,7 @@ def build_audit(events: list[dict]) -> dict:
     prev = '0' * 64
     entries = []
     for i, event in enumerate(events, 1):
-        body = {'sequence': i, 'previous_sha256': prev, 'event': event}
+        body = {'sequence': i, 'previous_sha256': prev, 'event': deepcopy(event)}
         prev = digest_json(body)
         entries.append({**body, 'entry_sha256': prev})
     return {'schema': 'atharnex.signaltrace.audit.v0.2', 'entries': entries, 'head_sha256': prev,
@@ -222,6 +223,7 @@ def build_case_manifest(case_id: str, records: list[dict], *, note: str = '') ->
         raise EvidenceError('Invalid case identifier or note.')
     if not isinstance(records, list) or not 1 <= len(records) <= MAX_MANIFEST_ITEMS:
         raise EvidenceError('Case requires 1–1000 records.')
+    records = deepcopy(records)
     for r in records:
         _validate_record(r)
         if digest_json({k:v for k,v in r.items() if k != 'record_sha256'}) != r['record_sha256']:

@@ -184,3 +184,20 @@ def test_cli_pinned_head_reports_success_and_rejects_wrong_head(tmp_path, monkey
         main()
     assert error.value.code == 1
     assert json.loads(capsys.readouterr().out)['trusted_head_matches'] is False
+
+
+def test_audit_does_not_share_nested_caller_state():
+    event = {'action': 'collect', 'details': {'labels': ['original']}}
+    audit = build_audit([event])
+    event['details']['labels'].append('later edit')
+    assert verify_audit(audit)
+    assert audit['entries'][0]['event']['details']['labels'] == ['original']
+
+
+def test_case_manifest_does_not_share_caller_records(tmp_path):
+    evidence = tmp_path / 'evidence.bin'
+    evidence.write_bytes(b'sample')
+    record = inspect_file(evidence)
+    manifest = build_case_manifest('case-1', [record])
+    record['sha256'] = '0' * 64
+    assert verify_case_manifest(manifest)
