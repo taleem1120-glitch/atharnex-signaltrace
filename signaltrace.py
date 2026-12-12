@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import mimetypes
 import os
 import re
@@ -258,6 +259,13 @@ def _reject_json_constant(value):
     raise EvidenceError(f'Invalid JSON constant: {value}')
 
 
+def _finite_json_float(value):
+    number = float(value)
+    if not math.isfinite(number):
+        raise EvidenceError('Non-finite JSON number in report.')
+    return number
+
+
 def load_json(path: str | Path) -> Any:
     p = _regular_path(path)
     flags = (os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0)
@@ -271,7 +279,7 @@ def load_json(path: str | Path) -> Any:
         raise EvidenceError('JSON report exceeds limit.')
     try:
         return json.loads(data.decode('utf-8'), object_pairs_hook=_unique_json_fields,
-                          parse_constant=_reject_json_constant)
+                          parse_constant=_reject_json_constant, parse_float=_finite_json_float)
     except RecursionError as exc:
         raise EvidenceError('JSON report nesting exceeds the parser limit.') from exc
 

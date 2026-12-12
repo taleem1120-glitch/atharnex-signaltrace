@@ -6,3 +6,5 @@ __pycache__/
 .streamlit/secrets.toml
 *.log
 local-record.json
+
+.hypothesis/
