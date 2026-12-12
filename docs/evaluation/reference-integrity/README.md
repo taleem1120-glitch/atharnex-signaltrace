@@ -14,3 +14,16 @@ and sha256sum. These are warm local reads of generated sparse inputs and do
 not establish throughput on physical evidence drives. This check exercises
 the production hash path. Filesystem races, signatures, custody attribution,
 and evidence origin require separate verification.
+
+## File handoff and signed custody
+
+For the second run use `PYTHONPATH=. python docs/evaluation/reference-integrity/evaluate_custody.py FILE...`.
+Pass local authorized fixtures. This run used two identical synthetic pilot MP4 copies
+and a synthetic receiving log, plus the generated non-sparse 256 MiB file.
+Four transferred files matched GNU sha256sum. The local Ed25519 checkpoint
+verified against the pinned head, and reordered and truncated histories
+were rejected. The operator and key were generated for this run only.
+The 256 MiB digest took 231 ms on the Cloud overlay filesystem.
+The optional work-root argument lets a reviewer repeat the check on another
+mounted filesystem. Physical storage and institutional key custody were
+outside the scope of this run.
