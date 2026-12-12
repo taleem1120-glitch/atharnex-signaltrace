@@ -1,0 +1,69 @@
+{
+  "commit": "45e11adc50915879729f16598ea6da751cfb996e",
+  "sha256sum": "sha256sum (GNU coreutils) 9.7",
+  "results": [
+    {
+      "size": 0,
+      "mutated": false,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "product_ms": 0.082,
+      "sha256sum_ms": 4.673
+    },
+    {
+      "size": 1,
+      "mutated": false,
+      "sha256": "6e340b9cffb37a989ca544e6bb780a2c78901d3fb33738768511a30617afa01d",
+      "product_ms": 0.046,
+      "sha256sum_ms": 4.145
+    },
+    {
+      "size": 1,
+      "mutated": true,
+      "sha256": "4b68ab3847feda7d6c62c1fbcbeebfa35eab7351ed5e78f4ddadea5df64b8015",
+      "product_ms": 0.045,
+      "sha256sum_ms": 3.33
+    },
+    {
+      "size": 1048575,
+      "mutated": false,
+      "sha256": "ca7ed0c4a8e67cbdc461c4cb0d286d2fabbd9f0c41a7f42b665f72ebaa8aec56",
+      "product_ms": 1.695,
+      "sha256sum_ms": 8.492
+    },
+    {
+      "size": 1048575,
+      "mutated": true,
+      "sha256": "d161b739ea2cff1340c407b3c63eb9cde04e113ed2ed577bdb8781fc391b5978",
+      "product_ms": 1.088,
+      "sha256sum_ms": 4.388
+    },
+    {
+      "size": 1048577,
+      "mutated": false,
+      "sha256": "2cb74edba754a81d121c9db6833704a8e7d417e5b13d1a19f4a52f007d644264",
+      "product_ms": 0.902,
+      "sha256sum_ms": 4.798
+    },
+    {
+      "size": 1048577,
+      "mutated": true,
+      "sha256": "de854820bc71a49dccf958c5ffd13793ea62fc94b1b72b32a7be8d731812b830",
+      "product_ms": 0.847,
+      "sha256sum_ms": 4.135
+    },
+    {
+      "size": 134217728,
+      "mutated": false,
+      "sha256": "254bcc3fc4f27172636df4bf32de9f107f620d559b20d760197e452b97453917",
+      "product_ms": 106.284,
+      "sha256sum_ms": 111.614
+    },
+    {
+      "size": 134217728,
+      "mutated": true,
+      "sha256": "fa9f43e592e702f0d6d50dab67d98d72f3814fbd48e3369d7a26d8697a18558d",
+      "product_ms": 113.794,
+      "sha256sum_ms": 117.042
+    }
+  ]
+}
