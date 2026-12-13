@@ -17,7 +17,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-VERSION = '0.2.8'
+VERSION = '0.2.9'
 CHUNK_SIZE = 1024 * 1024
 MAX_EVIDENCE_BYTES = 256 * 1024 * 1024
 MAX_LOCAL_EVIDENCE_BYTES = 1024 * 1024 * 1024
@@ -401,6 +401,7 @@ def main() -> None:
     audit = sub.add_parser('build-audit', help='Build a hash-linked audit from a JSON event array')
     audit.add_argument('events')
     audit.add_argument('--output', required=True)
+    audit.add_argument('--previous-receipt', help='Link the new transfer to a prior receipt file')
     audit.add_argument('--case-manifest', help='Append a transfer event bound to a verified case manifest')
     manifest = sub.add_parser('build-case', help='Bundle a JSON array of evidence records')
     manifest.add_argument('case_id')
@@ -424,14 +425,23 @@ def main() -> None:
                                                max_bytes=max_bytes), None)
         elif args.command == 'build-audit':
             events = load_json(args.events)
+            if args.previous_receipt and args.case_manifest is None:
+                raise EvidenceError('A previous receipt requires a case manifest.')
             if args.case_manifest is not None:
                 case = load_json(args.case_manifest)
                 if not verify_case_manifest(case):
                     raise EvidenceError('Cannot bind an invalid case manifest.')
                 if not isinstance(events, list):
                     raise EvidenceError('Audit events must be a JSON array.')
-                events = [*events, {'action': 'transfer',
-                                    'case_manifest_sha256': case['manifest_sha256']}]
+                transfer = {'action': 'transfer', 'case_manifest_sha256': case['manifest_sha256']}
+                if args.previous_receipt:
+                    previous = load_json(args.previous_receipt)
+                    if (not isinstance(previous, dict)
+                            or previous.get('schema') != 'atharnex.signaltrace.handoff-receipt.v1'
+                            or previous.get('case_manifest_sha256') != case['manifest_sha256']):
+                        raise EvidenceError('Previous receipt does not identify this case manifest.')
+                    transfer['previous_receipt_sha256'] = digest_json(previous)
+                events = [*events, transfer]
             _write_report(build_audit(events), args.output)
         elif args.command == 'build-case':
             _write_report(build_case_manifest(args.case_id, load_json(args.records)), args.output)

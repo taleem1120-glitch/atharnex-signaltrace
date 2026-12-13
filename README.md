@@ -1,4 +1,4 @@
-# ATHARNEX SignalTrace v0.2.8
+# ATHARNEX SignalTrace v0.2.9
 
 **Evidence integrity and defensive digital-file triage — research prototype.** This is an improved release, **not** a validated forensic product, manipulation detector, or legal chain-of-custody certificate.
 
@@ -30,7 +30,7 @@ Requires Python 3.10+. Build the CLI wheel from a local checkout using
 setuptools 77 or later. Install the resulting wheel into a clean environment:
 
 ```bash
-python -m pip install --no-index dist/atharnex_signaltrace-0.2.8-py3-none-any.whl
+python -m pip install --no-index dist/atharnex_signaltrace-0.2.9-py3-none-any.whl
 signaltrace inspect /path/to/evidence.bin --output record.json
 signaltrace verify /path/to/evidence.bin record.json
 ```
@@ -200,3 +200,25 @@ The observation binds the exact checkpoint and recipient receipt. It proves
 they existed by the witness's stated time under the pinned trust policy.
 It does not establish separate exact signing times or recheck current
 evidence bytes. Preserve the original evidence for such a recheck.
+
+### Verify consecutive custody transfers
+
+For each transfer after the first, prepare the audit using
+`signaltrace build-audit events.json --case-manifest case.json --previous-receipt previous.json --output audit.json`.
+Then sign it and obtain the recipient's receipt as above.
+
+Keep an ordered JSON array of objects with exactly the keys `audit`,
+`checkpoint`, and `receipt`, each containing the corresponding document.
+Use the independently retained canonical SHA-256 of the final signed
+receipt to validate the full chain:
+
+```sh
+signaltrace-checkpoint verify-chain chain.json trust.json SCOPE case.json --expected-final-receipt RETAINED_FINAL_RECEIPT_SHA256
+```
+
+All links must use the same manifest and scope. The next transfer's
+registered sender must be the prior recipient. Operators may use separate
+keys for sending and receiving under the same registered identity.
+This command checks current trust and signed continuity. Use the historical
+commands for time-witnessed individual transfers, and recheck the evidence
+separately when current file contents matter.

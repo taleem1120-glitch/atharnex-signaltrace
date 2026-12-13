@@ -188,6 +188,40 @@ def _verify_bound_receipt(checkpoint, scope, registry, manifest, receipt, sender
     return expected
 
 
+def verify_handoff_chain(chain, scope, registry, manifest, *, expected_final_receipt):
+    """Verify a sequence of handoffs against the independently retained final receipt digest."""
+    if not isinstance(expected_final_receipt, str) or not re.fullmatch(r'[0-9a-f]{64}', expected_final_receipt):
+        raise EvidenceError('A retained final receipt SHA-256 is required.')
+    if not isinstance(chain, list) or not 1 <= len(chain) <= MAX_TRUST_ENTRIES:
+        raise EvidenceError('A chain must contain 1–128 handoffs.')
+
+    previous_digest = None
+    previous_recipient = None
+    transfers = []
+    for link in chain:
+        if not isinstance(link, dict) or set(link) != {'audit', 'checkpoint', 'receipt'}:
+            raise EvidenceError('Invalid handoff chain entry.')
+        log, checkpoint, receipt = link['audit'], link['checkpoint'], link['receipt']
+        if not isinstance(log, dict) or not isinstance(log.get('head_sha256'), str):
+            raise EvidenceError('Invalid handoff audit.')
+        sender = _verify_transfer(log, checkpoint, scope, registry, manifest, log['head_sha256'])
+        event = log['entries'][-1]['event']
+        if event.get('previous_receipt_sha256') != previous_digest:
+            raise EvidenceError('Transfer does not link to the previous receipt.')
+        if previous_recipient is not None and sender['operator_id'] != previous_recipient:
+            raise EvidenceError('Transfer sender must be the previous recipient.')
+        recipient = _verify_bound_receipt(checkpoint, scope, registry, manifest, receipt, sender)
+        previous_digest = sha256(canonical_json(receipt)).hexdigest()
+        previous_recipient = recipient['recipient_operator_id']
+        transfers.append({'sender': sender['operator_id'], 'recipient': previous_recipient,
+                          'receipt_sha256': previous_digest})
+
+    if previous_digest != expected_final_receipt:
+        raise EvidenceError('Final receipt does not match the independently retained digest.')
+    return {'chain_verified': True, 'scope': scope, 'transfers': transfers,
+            'final_receipt_sha256': previous_digest}
+
+
 def _observation_body(checkpoint, scope, witness, key_id, observed_at, receipt=None):
     body = {
         'schema': 'atharnex.signaltrace.time-observation.v1',
@@ -344,11 +378,20 @@ def main():
         else:
             command.add_argument('observation')
             command.add_argument('--expected-registry-sha256', required=True)
+    chain = sub.add_parser('verify-chain')
+    for arg in ('chain', 'registry', 'scope', 'manifest'):
+        chain.add_argument(arg)
+    chain.add_argument('--expected-final-receipt', required=True)
     args = parser.parse_args()
     max_bytes = MAX_LOCAL_EVIDENCE_BYTES if getattr(args, "large_files", False) else MAX_EVIDENCE_BYTES
     try:
-        log = load_json(args.audit)
         registry = load_json(args.registry)
+        if args.command == 'verify-chain':
+            result = verify_handoff_chain(load_json(args.chain), args.scope, registry,
+                                          load_json(args.manifest), expected_final_receipt=args.expected_final_receipt)
+            print(json.dumps(result))
+            return
+        log = load_json(args.audit)
         if args.command == 'sign':
             key = _read_signing_key(args.encrypted_private_key)
             _save_signed(sign_checkpoint(log, args.scope, key, registry), args.new_checkpoint)

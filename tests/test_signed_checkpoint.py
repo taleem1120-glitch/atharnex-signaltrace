@@ -269,3 +269,42 @@ def test_historical_receipt_checks_both_keys_at_independent_observation(tmp_path
                            manifest, receipt, witness, expected_head=head)
         with pytest.raises(EvidenceError):
             verify_receipt(audit, checkpoint, 'case-1', history, manifest, receipt, expected_head=head)
+
+
+def test_handoff_chain_rejects_omission_reordering_and_wrong_sender(tmp_path):
+    from signaltrace import build_case_manifest, canonical_json, inspect_file
+    from signed_checkpoint import accept_handoff, verify_handoff_chain
+
+    original = tmp_path / 'file.bin'
+    original.write_bytes(b'case evidence')
+    manifest = build_case_manifest('case-1', [inspect_file(original)])
+    pairs = [provision(name) for name in ('collector', 'examiner', 'examiner', 'reviewer', 'outsider')]
+    for i in (1, 3):
+        pairs[i][1]['role'] = 'receipt_signer'
+    registry = [entry for _, entry in pairs]
+
+    def link(sender_index, receiver_index, previous=None):
+        event = {'action': 'transfer', 'case_manifest_sha256': manifest['manifest_sha256']}
+        if previous is not None:
+            event['previous_receipt_sha256'] = sha256(canonical_json(previous['receipt'])).hexdigest()
+        audit = build_audit([event])
+        checkpoint = sign_checkpoint(audit, 'case-1', pairs[sender_index][0], registry)
+        receipt = accept_handoff(audit, checkpoint, 'case-1', registry, manifest, tmp_path,
+                                 pairs[receiver_index][0], expected_head=audit['head_sha256'])
+        return {'audit': audit, 'checkpoint': checkpoint, 'receipt': receipt}
+
+    first = link(0, 1)
+    second = link(2, 3, first)
+    expected = sha256(canonical_json(second['receipt'])).hexdigest()
+    result = verify_handoff_chain([first, second], 'case-1', registry, manifest,
+                                  expected_final_receipt=expected)
+    assert [(t['sender'], t['recipient']) for t in result['transfers']] == [
+        ('collector', 'examiner'), ('examiner', 'reviewer'),
+    ]
+    for invalid in ([second], [first], [second, first], [first, first, second]):
+        with pytest.raises(EvidenceError):
+            verify_handoff_chain(invalid, 'case-1', registry, manifest, expected_final_receipt=expected)
+    wrong = link(4, 3, first)
+    with pytest.raises(EvidenceError, match='previous recipient'):
+        verify_handoff_chain([first, wrong], 'case-1', registry, manifest,
+                             expected_final_receipt=sha256(canonical_json(wrong['receipt'])).hexdigest())
