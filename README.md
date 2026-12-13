@@ -1,4 +1,4 @@
-# ATHARNEX SignalTrace v0.2.0
+# ATHARNEX SignalTrace v0.2.1
 
 **Evidence integrity and defensive digital-file triage — research prototype.** This is an improved release, **not** a validated forensic product, manipulation detector, or legal chain-of-custody certificate.
 
@@ -30,7 +30,7 @@ Requires Python 3.10+. Build the CLI wheel from a local checkout using
 setuptools 77 or later. Install the resulting wheel into a clean environment:
 
 ```bash
-python -m pip install --no-index dist/atharnex_signaltrace-0.2.0-py3-none-any.whl
+python -m pip install --no-index dist/atharnex_signaltrace-0.2.1-py3-none-any.whl
 signaltrace inspect /path/to/evidence.bin --output record.json
 signaltrace verify /path/to/evidence.bin record.json
 ```
@@ -89,3 +89,21 @@ Use `signed_checkpoint.py` for scoped Ed25519 signatures. Provision an operator 
 - Rotate by provisioning a new key entry and removing or marking the old entry revoked. Redistribute the updated registry through the independent trusted channel. Current-policy verification rejects signatures under a revoked key, including old checkpoints. Historical-time validation requires a separate trusted timestamp and policy.
 
 The signed body binds scope, operator, key, entry count and current audit digest. It provides key-holder attribution under the supplied registry. It does not authenticate browser sessions or individual audit entries, auto-distribute registry updates or establish a trusted signing time. Only use an independently administered registry.
+
+
+### Build an offline handoff
+
+Collect case evidence records in a JSON array and custody events in a
+separate JSON array, then run:
+
+```sh
+signaltrace build-case CASE-001 records.json --output case.json
+signaltrace verify-case case.json
+signaltrace build-audit events.json --output audit.json
+signaltrace verify-audit audit.json --expected-head TRUSTED_HEAD_SHA256
+```
+
+Share the audit head through a trusted separate channel or sign the
+checkpoint using the signing extra. Event authorship and acquisition facts
+are supplied by the operator. Building an audit does not authenticate them.
+The output commands refuse to overwrite files.

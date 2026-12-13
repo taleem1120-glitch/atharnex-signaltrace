@@ -17,7 +17,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-VERSION = '0.2.0'
+VERSION = '0.2.1'
 CHUNK_SIZE = 1024 * 1024
 MAX_EVIDENCE_BYTES = 256 * 1024 * 1024
 MAX_MANIFEST_ITEMS = 1000
@@ -286,6 +286,17 @@ def load_json(path: str | Path) -> Any:
         raise EvidenceError('JSON report nesting exceeds the parser limit.') from exc
 
 
+def _write_report(report, output):
+    encoded = (json.dumps(report, indent=2, ensure_ascii=False, allow_nan=False) + '\n').encode('utf-8')
+    if len(encoded) > MAX_REPORT_BYTES:
+        raise EvidenceError('Output exceeds the report size limit.')
+    if output:
+        with Path(output).open('xb') as stream:
+            stream.write(encoded)
+    else:
+        print(encoded.decode('utf-8'), end='')
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description='ATHARNEX SignalTrace — read-only evidence inspection')
     sub = parser.add_subparsers(dest='command', required=True)
@@ -293,17 +304,23 @@ def main() -> None:
     b = sub.add_parser('verify'); b.add_argument('file'); b.add_argument('record')
     c = sub.add_parser('verify-case'); c.add_argument('manifest')
     d = sub.add_parser('verify-audit'); d.add_argument('audit')
+    audit = sub.add_parser('build-audit', help='Build a hash-linked audit from a JSON event array')
+    audit.add_argument('events')
+    audit.add_argument('--output', required=True)
+    manifest = sub.add_parser('build-case', help='Bundle a JSON array of evidence records')
+    manifest.add_argument('case_id')
+    manifest.add_argument('records')
+    manifest.add_argument('--output', required=True)
     d.add_argument('--expected-head', metavar='SHA256', help='Independently retained audit head')
     args = parser.parse_args()
     try:
         if args.command == 'inspect':
             result = inspect_file(args.file, evidence_label=args.label, acquisition_note=args.note)
-            rendered = json.dumps(result, indent=2, ensure_ascii=False)
-            if args.output:
-                with Path(args.output).open('x', encoding='utf-8') as output:
-                    output.write(rendered + '\n')
-            else:
-                print(rendered)
+            _write_report(result, args.output)
+        elif args.command == 'build-audit':
+            _write_report(build_audit(load_json(args.events)), args.output)
+        elif args.command == 'build-case':
+            _write_report(build_case_manifest(args.case_id, load_json(args.records)), args.output)
         elif args.command == 'verify':
             verdict = verify_record(args.file, load_json(args.record)); print(json.dumps(verdict,indent=2))
             if not verdict['verified']: raise SystemExit(1)

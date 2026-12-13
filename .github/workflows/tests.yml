@@ -43,6 +43,13 @@ jobs:
           printf 'original evidence\n' > evidence.bin
           bin/signaltrace inspect evidence.bin --output record.json
           bin/signaltrace verify evidence.bin record.json
+          bin/python -c 'import json; print(json.dumps([json.load(open("record.json"))]))' > records.json
+          bin/signaltrace build-case CASE-001 records.json --output case.json
+          bin/signaltrace verify-case case.json
+          printf '[{"action":"collect"},{"action":"transfer"}]\n' > events.json
+          bin/signaltrace build-audit events.json --output audit.json
+          head="$(bin/python -c 'import json; print(json.load(open("audit.json"))["head_sha256"])')"
+          bin/signaltrace verify-audit audit.json --expected-head "$head"
           printf 'mutation\n' >> evidence.bin
           result=0
           bin/signaltrace verify evidence.bin record.json || result=$?
