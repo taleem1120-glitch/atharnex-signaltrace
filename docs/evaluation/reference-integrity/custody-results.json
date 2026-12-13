@@ -4,27 +4,29 @@
       "extension": ".mp4",
       "bytes": 1557,
       "sha256": "5ee800a188740a86642da966b732cc67c9a44c3549e7c87b6a4230c221512fbf",
-      "elapsed_ms": 0.423
+      "elapsed_ms": 0.266
     },
     {
       "extension": ".mp4",
       "bytes": 1557,
       "sha256": "5ee800a188740a86642da966b732cc67c9a44c3549e7c87b6a4230c221512fbf",
-      "elapsed_ms": 0.159
+      "elapsed_ms": 0.198
     },
     {
       "extension": ".txt",
       "bytes": 52,
       "sha256": "13d24f5de708f5a171f2d43471543979573253e8baff9a9ef48d0cb7db92c9f6",
-      "elapsed_ms": 0.104
+      "elapsed_ms": 0.074
     },
     {
       "extension": ".bin",
       "bytes": 268435456,
       "sha256": "486cc817b95d853d3c357ff283b204c0144bd255e73fe2deb1389493b257e3c0",
-      "elapsed_ms": 231.001
+      "elapsed_ms": 212.651
     }
   ],
   "signature_verified": true,
+  "openssl_signature_verified": true,
+  "openssl_rejected_modified_operator": true,
   "rejected_modified_histories": 2
 }

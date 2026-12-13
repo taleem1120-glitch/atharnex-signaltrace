@@ -1,5 +1,6 @@
 """Measure handoff integrity and an operator checkpoint on local evidence copies."""
 import argparse
+import base64
 import json
 from pathlib import Path
 from shutil import copyfile
@@ -10,7 +11,7 @@ import time
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-from signaltrace import EvidenceError, build_audit, sha256_file
+from signaltrace import EvidenceError, build_audit, canonical_json, sha256_file
 from signed_checkpoint import _fingerprint, sign_checkpoint, verify_checkpoint
 
 
@@ -54,14 +55,29 @@ def main():
                                                      serialization.PublicFormat.SubjectPublicKeyInfo).decode())]
     signed = sign_checkpoint(audit, 'lab', key, trust)
     head = audit['head_sha256']
-    assert verify_checkpoint(audit, signed, 'lab', trust, expected_head=head)['operator_id'] == 'lab-examiner'
+    verified = verify_checkpoint(audit, signed, 'lab', trust, expected_head=head)
+    assert verified['operator_id'] == 'lab-examiner'
+    with tempfile.TemporaryDirectory(dir=args.work_root) as work:
+        public_key = Path(work) / 'public.pem'
+        message = Path(work) / 'message.json'
+        signature = Path(work) / 'signature.bin'
+        public_key.write_text(trust[0]['public_key_pem'], encoding='ascii')
+        message.write_bytes(canonical_json(verified))
+        signature.write_bytes(base64.b64decode(signed['signature'], validate=True))
+        command = ['openssl', 'pkeyutl', '-verify', '-pubin', '-inkey', public_key,
+                   '-rawin', '-in', message, '-sigfile', signature]
+        subprocess.run(command, check=True, capture_output=True, timeout=15)
+        message.write_bytes(canonical_json({**verified, 'operator_id': 'different-examiner'}))
+        rejected = subprocess.run(command, capture_output=True, timeout=15)
+        assert rejected.returncode == 1
     for invalid in (build_audit(actions[:-1]), build_audit([*reversed(actions)])):
         try:
             verify_checkpoint(invalid, signed, 'lab', trust, expected_head=head)
         except EvidenceError:
             continue
         raise AssertionError('Changed custody history was accepted')
-    print(json.dumps(dict(files=rows, signature_verified=True, rejected_modified_histories=2), indent=2))
+    print(json.dumps(dict(files=rows, signature_verified=True, openssl_signature_verified=True,
+                          openssl_rejected_modified_operator=True, rejected_modified_histories=2), indent=2))
 
 
 if __name__ == '__main__':

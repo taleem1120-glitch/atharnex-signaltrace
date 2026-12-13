@@ -27,3 +27,10 @@ The 256 MiB digest took 231 ms on the Cloud overlay filesystem.
 The optional work-root argument lets a reviewer repeat the check on another
 mounted filesystem. Physical storage and institutional key custody were
 outside the scope of this run.
+
+The handoff evaluator also cross-checks the Ed25519 signature using OpenSSL
+3.5.7. OpenSSL independently accepted the signed bytes and rejected the
+same signature after changing the operator identity. This checks signature
+interoperability. SignalTrace separately validates the audit chain and
+trust registry. The run does not establish an institutional identity or
+production key custody process.
