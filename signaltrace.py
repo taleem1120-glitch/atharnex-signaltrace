@@ -17,7 +17,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-VERSION = '0.2.2'
+VERSION = '0.2.3'
 CHUNK_SIZE = 1024 * 1024
 MAX_EVIDENCE_BYTES = 256 * 1024 * 1024
 MAX_MANIFEST_ITEMS = 1000
@@ -348,6 +348,7 @@ def main() -> None:
     audit = sub.add_parser('build-audit', help='Build a hash-linked audit from a JSON event array')
     audit.add_argument('events')
     audit.add_argument('--output', required=True)
+    audit.add_argument('--case-manifest', help='Append a transfer event bound to a verified case manifest')
     manifest = sub.add_parser('build-case', help='Bundle a JSON array of evidence records')
     manifest.add_argument('case_id')
     manifest.add_argument('records')
@@ -359,7 +360,16 @@ def main() -> None:
             result = inspect_file(args.file, evidence_label=args.label, acquisition_note=args.note)
             _write_report(result, args.output)
         elif args.command == 'build-audit':
-            _write_report(build_audit(load_json(args.events)), args.output)
+            events = load_json(args.events)
+            if args.case_manifest is not None:
+                case = load_json(args.case_manifest)
+                if not verify_case_manifest(case):
+                    raise EvidenceError('Cannot bind an invalid case manifest.')
+                if not isinstance(events, list):
+                    raise EvidenceError('Audit events must be a JSON array.')
+                events = [*events, {'action': 'transfer',
+                                    'case_manifest_sha256': case['manifest_sha256']}]
+            _write_report(build_audit(events), args.output)
         elif args.command == 'build-case':
             _write_report(build_case_manifest(args.case_id, load_json(args.records)), args.output)
         elif args.command == 'verify':

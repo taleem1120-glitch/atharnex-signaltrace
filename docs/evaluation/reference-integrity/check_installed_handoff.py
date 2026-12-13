@@ -38,9 +38,9 @@ def main():
         call('signaltrace', 'inspect', original, '--output', 'record.json')
         write('records.json', [read('record.json')])
         call('signaltrace', 'build-case', 'lab-case', 'records.json', '--output', 'case.json')
-        write('events.json', [{'action': 'transfer',
-                               'case_manifest_sha256': read('case.json')['manifest_sha256']}])
-        call('signaltrace', 'build-audit', 'events.json', '--output', 'audit.json')
+        write('events.json', [{'action': 'collect'}])
+        call('signaltrace', 'build-audit', 'events.json', '--case-manifest', 'case.json',
+             '--output', 'audit.json')
 
         key = Ed25519PrivateKey.generate()
         pub = key.public_key()
