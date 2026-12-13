@@ -234,3 +234,24 @@ def test_explicit_file_limit_is_enforced_at_ingest_and_review(tmp_path):
     manifest = build_case_manifest('case', [record])
     assert not verify_case_files(manifest, tmp_path, max_bytes=9)['files_verified']
     assert verify_case_files(manifest, tmp_path, max_bytes=10)['files_verified']
+
+
+def test_copy_resumes_and_checks_prefix_and_final_digest(tmp_path):
+    from signaltrace import resume_evidence_copy
+
+    source = tmp_path / 'source.bin'
+    destination = tmp_path / 'receiver.bin'
+    source.write_bytes(b'abcdefghijk')
+    record = inspect_file(source)
+    destination.write_bytes(b'abcd')
+    result = resume_evidence_copy(source, destination, record)
+    assert result['resumed_bytes'] == 4
+    assert result['copied_bytes'] == 7
+    assert destination.read_bytes() == source.read_bytes()
+    assert resume_evidence_copy(source, destination, record)['copied_bytes'] == 0
+    destination.write_bytes(b'bad')
+    with pytest.raises(EvidenceError, match='source prefix'):
+        resume_evidence_copy(source, destination, record)
+    assert destination.read_bytes() == b'bad'
+    with pytest.raises(EvidenceError, match='Invalid partial copy'):
+        resume_evidence_copy(source, source, record)

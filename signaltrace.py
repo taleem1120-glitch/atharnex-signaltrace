@@ -17,7 +17,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-VERSION = '0.2.5'
+VERSION = '0.2.6'
 CHUNK_SIZE = 1024 * 1024
 MAX_EVIDENCE_BYTES = 256 * 1024 * 1024
 MAX_LOCAL_EVIDENCE_BYTES = 1024 * 1024 * 1024
@@ -330,6 +330,55 @@ def load_json(path: str | Path) -> Any:
         raise EvidenceError('JSON report nesting exceeds the parser limit.') from exc
 
 
+def resume_evidence_copy(source, destination, record, *, max_bytes=MAX_EVIDENCE_BYTES):
+    """Resume an explicitly designated local copy and verify it against a trusted record."""
+    record = _validate_record(record)
+    if digest_json({k: v for k, v in record.items() if k != 'record_sha256'}) != record['record_sha256']:
+        raise EvidenceError('Invalid evidence record checksum.')
+    destination = Path(destination)
+    if destination.is_symlink():
+        raise EvidenceError('Copy destination cannot be a symlink.')
+    with _stable_evidence(source, max_bytes=max_bytes) as (original, metadata):
+        if metadata.st_size != record['size_bytes']:
+            raise EvidenceError('Source size does not match the evidence record.')
+        flags = os.O_RDWR | os.O_CREAT | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0) | getattr(os, 'O_BINARY', 0)
+        with os.fdopen(os.open(destination, flags, 0o600), 'r+b') as copy:
+            opened = os.fstat(copy.fileno())
+            if (not stat.S_ISREG(opened.st_mode) or opened.st_nlink != 1
+                    or os.path.samestat(opened, metadata)
+                    or _file_identity(opened) != _file_identity(destination.lstat())
+                    or opened.st_size > metadata.st_size):
+                raise EvidenceError('Invalid partial copy destination.')
+            resumed = opened.st_size
+            remaining = resumed
+            digest = hashlib.sha256()
+            while remaining:
+                expected = original.read(min(CHUNK_SIZE, remaining))
+                if not expected or copy.read(len(expected)) != expected:
+                    raise EvidenceError('Partial copy does not match the source prefix.')
+                digest.update(expected)
+                remaining -= len(expected)
+            if _file_identity(opened) != _file_identity(os.fstat(copy.fileno())):
+                raise EvidenceError('Partial copy changed during prefix verification.')
+            committed_size = resumed
+            while committed_size < metadata.st_size:
+                chunk = original.read(min(CHUNK_SIZE, metadata.st_size - committed_size))
+                if not chunk:
+                    raise EvidenceError('Source shortened while copying.')
+                copy.write(chunk)
+                committed_size += len(chunk)
+                digest.update(chunk)
+            copy.flush()
+            os.fsync(copy.fileno())
+            if digest.hexdigest() != record['sha256']:
+                raise EvidenceError('Source SHA-256 does not match the evidence record.')
+    result = verify_record(destination, record, max_bytes=max_bytes)
+    if not result['verified']:
+        raise EvidenceError('Completed copy did not verify.')
+    return {'verified': True, 'resumed_bytes': resumed,
+            'copied_bytes': metadata.st_size - resumed, 'sha256': result['actual_file_sha256']}
+
+
 def _write_report(report, output):
     encoded = (json.dumps(report, indent=2, ensure_ascii=False, allow_nan=False) + '\n').encode('utf-8')
     if len(encoded) > MAX_REPORT_BYTES:
@@ -358,7 +407,10 @@ def main() -> None:
     manifest.add_argument('records')
     manifest.add_argument('--output', required=True)
     d.add_argument('--expected-head', metavar='SHA256', help='Independently retained audit head')
-    for command in (a, b, c):
+    resume = sub.add_parser('resume-copy', help='Complete and verify a dedicated partial evidence copy')
+    for argument in ('source', 'destination', 'record'):
+        resume.add_argument(argument)
+    for command in (a, b, c, resume):
         command.add_argument('--large-files', action='store_true',
                              help='Allow local evidence files up to 1 GiB each')
     args = parser.parse_args()
@@ -367,6 +419,9 @@ def main() -> None:
         if args.command == 'inspect':
             result = inspect_file(args.file, evidence_label=args.label, acquisition_note=args.note, max_bytes=max_bytes)
             _write_report(result, args.output)
+        elif args.command == 'resume-copy':
+            _write_report(resume_evidence_copy(args.source, args.destination, load_json(args.record),
+                                               max_bytes=max_bytes), None)
         elif args.command == 'build-audit':
             events = load_json(args.events)
             if args.case_manifest is not None:

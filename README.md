@@ -1,4 +1,4 @@
-# ATHARNEX SignalTrace v0.2.5
+# ATHARNEX SignalTrace v0.2.6
 
 **Evidence integrity and defensive digital-file triage — research prototype.** This is an improved release, **not** a validated forensic product, manipulation detector, or legal chain-of-custody certificate.
 
@@ -30,7 +30,7 @@ Requires Python 3.10+. Build the CLI wheel from a local checkout using
 setuptools 77 or later. Install the resulting wheel into a clean environment:
 
 ```bash
-python -m pip install --no-index dist/atharnex_signaltrace-0.2.5-py3-none-any.whl
+python -m pip install --no-index dist/atharnex_signaltrace-0.2.6-py3-none-any.whl
 signaltrace inspect /path/to/evidence.bin --output record.json
 signaltrace verify /path/to/evidence.bin record.json
 ```
@@ -144,3 +144,19 @@ to `inspect`, `verify`, `verify-case --evidence-dir`, `verify-handoff`, or
 same streaming hash and before/after file identity checks. The default
 including the web application remains 256 MiB. If interrupted, rerun
 verification from the start of the file.
+
+### Resume an interrupted local copy
+
+Use a dedicated destination on storage you control. Keep the sender's
+trusted evidence record separate, and run the same command again if the
+copy is interrupted:
+
+```sh
+signaltrace resume-copy original.bin received.bin record.json --large-files
+```
+
+The command compares the existing prefix before appending, then checks
+the complete destination against the evidence record. A failed run may
+leave a partial file. Treat it as unverified until the command succeeds.
+Use one writer per destination. This resumes copying but rereads bytes
+to verify them. The evidence record must already be trusted.
