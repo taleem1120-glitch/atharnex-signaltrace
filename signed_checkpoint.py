@@ -188,7 +188,8 @@ def _verify_bound_receipt(checkpoint, scope, registry, manifest, receipt, sender
     return expected
 
 
-def verify_handoff_chain(chain, scope, registry, manifest, *, expected_final_receipt):
+def verify_handoff_chain(chain, scope, registry, manifest, *, expected_final_receipt,
+                         expected_registry_sha256=None):
     """Verify a sequence of handoffs against the independently retained final receipt digest."""
     if not isinstance(expected_final_receipt, str) or not re.fullmatch(r'[0-9a-f]{64}', expected_final_receipt):
         raise EvidenceError('A retained final receipt SHA-256 is required.')
@@ -198,28 +199,45 @@ def verify_handoff_chain(chain, scope, registry, manifest, *, expected_final_rec
     previous_digest = None
     previous_recipient = None
     transfers = []
+    historical = expected_registry_sha256 is not None
+    required_fields = {'audit', 'checkpoint', 'receipt'}
+    if historical:
+        required_fields.add('observation')
     for link in chain:
-        if not isinstance(link, dict) or set(link) != {'audit', 'checkpoint', 'receipt'}:
+        if not isinstance(link, dict) or set(link) != required_fields:
             raise EvidenceError('Invalid handoff chain entry.')
         log, checkpoint, receipt = link['audit'], link['checkpoint'], link['receipt']
         if not isinstance(log, dict) or not isinstance(log.get('head_sha256'), str):
             raise EvidenceError('Invalid handoff audit.')
-        sender = _verify_transfer(log, checkpoint, scope, registry, manifest, log['head_sha256'])
+        observation_time = None
+        if historical:
+            result = verify_historical_receipt(
+                log, checkpoint, scope, registry, manifest, receipt, link['observation'],
+                expected_head=log['head_sha256'], expected_registry_sha256=expected_registry_sha256)
+            sender, recipient = result['checkpoint'], result['receipt']
+            observation_time = result['observed_at']
+        else:
+            sender = _verify_transfer(log, checkpoint, scope, registry, manifest, log['head_sha256'])
+            recipient = _verify_bound_receipt(checkpoint, scope, registry, manifest, receipt, sender)
         event = log['entries'][-1]['event']
         if event.get('previous_receipt_sha256') != previous_digest:
             raise EvidenceError('Transfer does not link to the previous receipt.')
         if previous_recipient is not None and sender['operator_id'] != previous_recipient:
             raise EvidenceError('Transfer sender must be the previous recipient.')
-        recipient = _verify_bound_receipt(checkpoint, scope, registry, manifest, receipt, sender)
         previous_digest = sha256(canonical_json(receipt)).hexdigest()
         previous_recipient = recipient['recipient_operator_id']
         transfers.append({'sender': sender['operator_id'], 'recipient': previous_recipient,
                           'receipt_sha256': previous_digest})
+        if observation_time is not None:
+            transfers[-1]['observed_at'] = observation_time
 
     if previous_digest != expected_final_receipt:
         raise EvidenceError('Final receipt does not match the independently retained digest.')
-    return {'chain_verified': True, 'scope': scope, 'transfers': transfers,
-            'final_receipt_sha256': previous_digest}
+    result = {'chain_verified': True, 'scope': scope, 'transfers': transfers,
+              'final_receipt_sha256': previous_digest}
+    if historical:
+        result['historical_chain_verified'] = True
+    return result
 
 
 def _observation_body(checkpoint, scope, witness, key_id, observed_at, receipt=None):
@@ -317,7 +335,7 @@ def verify_historical_receipt(log, checkpoint, scope, registry, manifest, receip
     _require_independent_witness({'key_id': recipient['recipient_key_id'],
                                   'operator_id': recipient['recipient_operator_id']}, witness, key_id)
     return {'historical_receipt_verified': True, 'observed_at': observation['observed_at'],
-            'witness_operator_id': witness['operator_id'], 'receipt': recipient}
+            'witness_operator_id': witness['operator_id'], 'receipt': recipient, 'checkpoint': sender}
 
 
 def _read_signing_key(path):
@@ -382,13 +400,15 @@ def main():
     for arg in ('chain', 'registry', 'scope', 'manifest'):
         chain.add_argument(arg)
     chain.add_argument('--expected-final-receipt', required=True)
+    chain.add_argument('--expected-registry-sha256', help='Enable historical mode with a verified signed observation per link')
     args = parser.parse_args()
     max_bytes = MAX_LOCAL_EVIDENCE_BYTES if getattr(args, "large_files", False) else MAX_EVIDENCE_BYTES
     try:
         registry = load_json(args.registry)
         if args.command == 'verify-chain':
             result = verify_handoff_chain(load_json(args.chain), args.scope, registry,
-                                          load_json(args.manifest), expected_final_receipt=args.expected_final_receipt)
+                                          load_json(args.manifest), expected_final_receipt=args.expected_final_receipt,
+                                          expected_registry_sha256=args.expected_registry_sha256)
             print(json.dumps(result))
             return
         log = load_json(args.audit)

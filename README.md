@@ -1,4 +1,4 @@
-# ATHARNEX SignalTrace v0.2.9
+# ATHARNEX SignalTrace v0.2.10
 
 **Evidence integrity and defensive digital-file triage — research prototype.** This is an improved release, **not** a validated forensic product, manipulation detector, or legal chain-of-custody certificate.
 
@@ -30,7 +30,7 @@ Requires Python 3.10+. Build the CLI wheel from a local checkout using
 setuptools 77 or later. Install the resulting wheel into a clean environment:
 
 ```bash
-python -m pip install --no-index dist/atharnex_signaltrace-0.2.9-py3-none-any.whl
+python -m pip install --no-index dist/atharnex_signaltrace-0.2.10-py3-none-any.whl
 signaltrace inspect /path/to/evidence.bin --output record.json
 signaltrace verify /path/to/evidence.bin record.json
 ```
@@ -222,3 +222,10 @@ keys for sending and receiving under the same registered identity.
 This command checks current trust and signed continuity. Use the historical
 commands for time-witnessed individual transfers, and recheck the evidence
 separately when current file contents matter.
+
+For a historical chain add the witness `observation` to every link, then
+pass `--expected-registry-sha256 RETAINED_POLICY_DIGEST` to `verify-chain`.
+The verifier applies the independently pinned policy at each witness time
+and validates the same continuity and retained final receipt. This checks
+historical signed metadata. Recheck evidence files separately for their
+current integrity.

@@ -308,3 +308,61 @@ def test_handoff_chain_rejects_omission_reordering_and_wrong_sender(tmp_path):
     with pytest.raises(EvidenceError, match='previous recipient'):
         verify_handoff_chain([first, wrong], 'case-1', registry, manifest,
                              expected_final_receipt=sha256(canonical_json(wrong['receipt'])).hexdigest())
+
+
+def test_historical_chain_checks_every_observation_and_final_receipt(tmp_path):
+    from datetime import datetime, timezone
+    from unittest.mock import patch
+    from signaltrace import build_case_manifest, canonical_json, inspect_file
+    from signed_checkpoint import accept_handoff, attest_receipt, verify_handoff_chain
+
+    class FixedTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, 13, 9, tzinfo=timezone.utc)
+
+    original = tmp_path / 'file.bin'
+    original.write_bytes(b'evidence')
+    manifest = build_case_manifest('case-1', [inspect_file(original)])
+    pairs = [provision(name) for name in ('sender', 'examiner', 'examiner', 'reviewer', 'witness')]
+    registry = [entry for _, entry in pairs]
+    registry[1]['role'] = registry[3]['role'] = 'receipt_signer'
+    registry[4]['role'] = 'time_witness'
+    for entry in registry:
+        entry.update(valid_from='2026-12-01T00:00:00Z', valid_until='2027-01-01T00:00:00Z')
+    chain = []
+    previous = None
+    with patch('signed_checkpoint.datetime', FixedTime):
+        for sender_idx, recipient_idx in ((0, 1), (2, 3)):
+            event = {'action': 'transfer', 'case_manifest_sha256': manifest['manifest_sha256']}
+            if previous:
+                event['previous_receipt_sha256'] = previous
+            audit = build_audit([event])
+            head = audit['head_sha256']
+            checkpoint = sign_checkpoint(audit, 'case-1', pairs[sender_idx][0], registry)
+            receipt = accept_handoff(audit, checkpoint, 'case-1', registry, manifest, tmp_path,
+                                     pairs[recipient_idx][0], expected_head=head)
+            observation = attest_receipt(audit, checkpoint, 'case-1', registry, manifest, receipt,
+                                         pairs[4][0], expected_head=head)
+            chain.append(dict(audit=audit, checkpoint=checkpoint, receipt=receipt, observation=observation))
+            previous = sha256(canonical_json(receipt)).hexdigest()
+
+        historical = [{**entry, 'status': 'retired'} if i == 1 else entry
+                      for i, entry in enumerate(registry)]
+        policy = sha256(canonical_json(historical)).hexdigest()
+
+        def verify(links=chain, digest=policy):
+            return verify_handoff_chain(links, 'case-1', historical, manifest,
+                                         expected_final_receipt=previous,
+                                         expected_registry_sha256=digest)
+
+        result = verify()
+        assert result['historical_chain_verified']
+        assert len(result['transfers']) == 2
+        assert all(row['observed_at'] == '2026-12-13T09:00:00Z' for row in result['transfers'])
+        with pytest.raises(EvidenceError):
+            verify(digest='0' * 64)
+        with pytest.raises(EvidenceError):
+            verify(links=chain[1:])
+        with pytest.raises(EvidenceError):
+            verify(links=[{**chain[0], 'observation': chain[1]['observation']}, chain[1]])
