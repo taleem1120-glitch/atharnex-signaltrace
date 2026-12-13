@@ -162,3 +162,54 @@ def test_recipient_receipt_binds_distinct_identity_and_exact_transfer(tmp_path):
     with pytest.raises(EvidenceError, match='does not match'):
         accept_handoff(audit, checkpoint, 'case-1', registry, manifest, tmp_path,
                        receiver, expected_head=head)
+
+
+def test_historical_checkpoint_requires_pinned_policy_and_independent_witness():
+    from datetime import datetime, timezone
+    from unittest.mock import patch
+    from signaltrace import canonical_json
+    from signed_checkpoint import attest_checkpoint, verify_historical_checkpoint
+
+    class FixedTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, 13, 9, tzinfo=timezone.utc)
+
+    sender, sender_entry = provision('sender')
+    witness, witness_entry = provision('witness')
+    dates = {'valid_from': '2026-12-01T00:00:00Z', 'valid_until': '2027-01-01T00:00:00Z'}
+    sender_entry.update(dates)
+    witness_entry.update(dates, role='time_witness')
+    current = [sender_entry, witness_entry]
+    audit = build_audit([{'action': 'transfer'}])
+    head = audit['head_sha256']
+    checkpoint = sign_checkpoint(audit, 'case-1', sender, current)
+    with patch('signed_checkpoint.datetime', FixedTime):
+        observation = attest_checkpoint(audit, checkpoint, 'case-1', current, witness,
+                                        expected_head=head)
+        with pytest.raises(EvidenceError, match='separate trusted'):
+            attest_checkpoint(audit, checkpoint, 'case-1',
+                              [sender_entry, {**witness_entry, 'operator_id': 'sender'}],
+                              witness, expected_head=head)
+
+    history = [{**sender_entry, 'status': 'revoked', 'revoked_at': '2026-12-14T00:00:00Z'},
+               witness_entry]
+
+    def check(registry=history, proof=observation, policy_digest=None):
+        return verify_historical_checkpoint(
+            audit, checkpoint, 'case-1', registry, proof, expected_head=head,
+            expected_registry_sha256=policy_digest or sha256(canonical_json(registry)).hexdigest(),
+        )
+
+    with patch('signed_checkpoint.datetime', FixedTime):
+        assert check()['historical_checkpoint_verified']
+        with pytest.raises(EvidenceError, match='registry'):
+            check(policy_digest='0' * 64)
+        with pytest.raises(EvidenceError, match='signature'):
+            check(proof={**observation, 'observed_at': '2026-12-12T00:00:00Z'})
+        with pytest.raises(EvidenceError):
+            check(registry=[{**history[0], 'revoked_at': '2026-12-12T00:00:00Z'}, witness_entry])
+        with pytest.raises(EvidenceError):
+            check(registry=[history[0], {**witness_entry, 'status': 'revoked'}])
+        with pytest.raises(EvidenceError):
+            verify_checkpoint(audit, checkpoint, 'case-1', history, expected_head=head)

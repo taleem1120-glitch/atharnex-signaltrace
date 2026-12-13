@@ -4,6 +4,7 @@ import base64
 import binascii
 import getpass
 from hashlib import sha256
+from datetime import datetime, timezone
 import json
 from pathlib import Path
 import re
@@ -30,7 +31,29 @@ def _fingerprint(key):
     return sha256(raw).hexdigest()
 
 
-def _trusted_entry(registry, fingerprint, scope, *, role="checkpoint_signer"):
+def _parse_utc(value):
+    if not isinstance(value, str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z", value):
+        raise EvidenceError('Use a canonical UTC timestamp with whole seconds.')
+    return datetime.fromisoformat(value[:-1] + '+00:00')
+
+
+def _active_for_observation(entry, observed):
+    status = entry.get('status')
+    if observed is None:
+        return status == 'active'
+    if status not in ('active', 'retired', 'revoked'):
+        return False
+    start = _parse_utc(entry.get('valid_from'))
+    end = _parse_utc(entry.get('valid_until'))
+    if not start <= observed < end:
+        return False
+    revocation = entry.get('revoked_at')
+    if status == 'revoked':
+        return observed < _parse_utc(revocation)
+    return revocation is None
+
+
+def _trusted_entry(registry, fingerprint, scope, *, role="checkpoint_signer", observed=None):
     if not isinstance(registry, list) or len(registry) > MAX_TRUST_ENTRIES:
         raise EvidenceError('Invalid trusted operator registry.')
     matches = [entry for entry in registry if isinstance(entry, dict)
@@ -39,7 +62,7 @@ def _trusted_entry(registry, fingerprint, scope, *, role="checkpoint_signer"):
         raise EvidenceError('Key must have exactly one trusted registration.')
     entry = matches[0]
     scopes = entry.get('scopes')
-    if (entry.get('status') != 'active' or entry.get('role') != role
+    if (not _active_for_observation(entry, observed) or entry.get('role') != role
             or not _valid_id(entry.get('operator_id')) or not isinstance(scopes, list)
             or scope not in scopes):
         raise EvidenceError('Operator key is revoked or unauthorized for this scope.')
@@ -69,10 +92,14 @@ def sign_checkpoint(log, scope, private_key, registry):
 
 
 def verify_checkpoint(log, checkpoint, scope, registry, *, expected_head=None):
+    return _verify_checkpoint_at(log, checkpoint, scope, registry, expected_head, None)
+
+
+def _verify_checkpoint_at(log, checkpoint, scope, registry, expected_head, observed):
     if not isinstance(checkpoint, dict):
         raise EvidenceError('Invalid checkpoint.')
     fingerprint = checkpoint.get('key_id')
-    entry, key = _trusted_entry(registry, fingerprint, scope)
+    entry, key = _trusted_entry(registry, fingerprint, scope, observed=observed)
     expected = _checkpoint_body(log, scope, entry['operator_id'], fingerprint)
     body = {name: value for name, value in checkpoint.items() if name != 'signature'}
     if canonical_json(body) != canonical_json(expected):
@@ -157,6 +184,60 @@ def verify_receipt(log, checkpoint, scope, registry, manifest, receipt, *, expec
     return expected
 
 
+def _observation_body(checkpoint, scope, witness, key_id, observed_at):
+    return {
+        'schema': 'atharnex.signaltrace.time-observation.v1',
+        'scope': scope,
+        'checkpoint_sha256': sha256(canonical_json(checkpoint)).hexdigest(),
+        'witness_operator_id': witness['operator_id'],
+        'witness_key_id': key_id,
+        'observed_at': observed_at,
+    }
+
+
+def _require_independent_witness(signer, witness, key_id):
+    if signer['key_id'] == key_id or signer['operator_id'] == witness['operator_id']:
+        raise EvidenceError('A separate trusted time witness is required.')
+
+
+def attest_checkpoint(log, checkpoint, scope, registry, private_key, *, expected_head):
+    if expected_head is None or not isinstance(private_key, Ed25519PrivateKey):
+        raise EvidenceError('A retained audit head and Ed25519 witness key are required.')
+    at = datetime.now(timezone.utc).replace(microsecond=0)
+    signer = verify_checkpoint(log, checkpoint, scope, registry, expected_head=expected_head)
+    _trusted_entry(registry, signer['key_id'], scope, observed=at)
+    key_id = _fingerprint(private_key.public_key())
+    witness, _ = _trusted_entry(registry, key_id, scope, role='time_witness')
+    _trusted_entry(registry, key_id, scope, role='time_witness', observed=at)
+    _require_independent_witness(signer, witness, key_id)
+    body = _observation_body(checkpoint, scope, witness, key_id, at.strftime('%Y-%m-%dT%H:%M:%SZ'))
+    return {**body, 'signature': base64.b64encode(private_key.sign(canonical_json(body))).decode('ascii')}
+
+
+def verify_historical_checkpoint(log, checkpoint, scope, registry, observation, *,
+                                 expected_head, expected_registry_sha256):
+    if expected_head is None or not isinstance(observation, dict):
+        raise EvidenceError('A retained audit head and signed observation are required.')
+    if sha256(canonical_json(registry)).hexdigest() != expected_registry_sha256:
+        raise EvidenceError('Historical trust registry does not match its independently retained digest.')
+    observed_at = observation.get('observed_at')
+    at = _parse_utc(observed_at)
+    if at > datetime.now(timezone.utc):
+        raise EvidenceError('Future witness time is invalid.')
+    key_id = observation.get('witness_key_id')
+    witness, pub = _trusted_entry(registry, key_id, scope, role='time_witness')
+    _trusted_entry(registry, key_id, scope, role='time_witness', observed=at)
+    expected = _observation_body(checkpoint, scope, witness, key_id, observed_at)
+    body = {name: value for name, value in observation.items() if name != 'signature'}
+    if canonical_json(body) != canonical_json(expected):
+        raise EvidenceError('Observation does not bind the exact signed checkpoint.')
+    _verify_signature(observation, expected, pub)
+    signer = _verify_checkpoint_at(log, checkpoint, scope, registry, expected_head, at)
+    _require_independent_witness(signer, witness, key_id)
+    return {'historical_checkpoint_verified': True, 'observed_at': observed_at,
+            'witness_operator_id': witness['operator_id'], 'checkpoint': signer}
+
+
 def _read_signing_key(path):
     if not sys.stdin.isatty() or not sys.stderr.isatty():
         raise EvidenceError('Signing requires a private interactive terminal for the passphrase.')
@@ -201,6 +282,17 @@ def main():
             command.add_argument('new_receipt', type=Path)
         elif action == 'verify-receipt':
             command.add_argument('receipt')
+    for action in ('attest-checkpoint', 'verify-historical'):
+        command = sub.add_parser(action)
+        for arg in ('audit', 'registry', 'scope', 'checkpoint'):
+            command.add_argument(arg)
+        command.add_argument('--expected-head', required=True)
+        if action == 'attest-checkpoint':
+            command.add_argument('encrypted_private_key', type=Path)
+            command.add_argument('new_observation', type=Path)
+        else:
+            command.add_argument('observation')
+            command.add_argument('--expected-registry-sha256', required=True)
     args = parser.parse_args()
     max_bytes = MAX_LOCAL_EVIDENCE_BYTES if getattr(args, "large_files", False) else MAX_EVIDENCE_BYTES
     try:
@@ -209,6 +301,16 @@ def main():
         if args.command == 'sign':
             key = _read_signing_key(args.encrypted_private_key)
             _save_signed(sign_checkpoint(log, args.scope, key, registry), args.new_checkpoint)
+        elif args.command == 'attest-checkpoint':
+            key = _read_signing_key(args.encrypted_private_key)
+            observation = attest_checkpoint(log, load_json(args.checkpoint), args.scope, registry,
+                                            key, expected_head=args.expected_head)
+            _save_signed(observation, args.new_observation)
+        elif args.command == 'verify-historical':
+            result = verify_historical_checkpoint(
+                log, load_json(args.checkpoint), args.scope, registry, load_json(args.observation),
+                expected_head=args.expected_head, expected_registry_sha256=args.expected_registry_sha256)
+            print(json.dumps(result))
         elif args.command in ('verify-handoff', 'accept-handoff', 'verify-receipt'):
             checkpoint = load_json(args.checkpoint)
             manifest = load_json(args.manifest)

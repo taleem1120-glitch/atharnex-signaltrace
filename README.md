@@ -1,4 +1,4 @@
-# ATHARNEX SignalTrace v0.2.6
+# ATHARNEX SignalTrace v0.2.7
 
 **Evidence integrity and defensive digital-file triage — research prototype.** This is an improved release, **not** a validated forensic product, manipulation detector, or legal chain-of-custody certificate.
 
@@ -30,7 +30,7 @@ Requires Python 3.10+. Build the CLI wheel from a local checkout using
 setuptools 77 or later. Install the resulting wheel into a clean environment:
 
 ```bash
-python -m pip install --no-index dist/atharnex_signaltrace-0.2.6-py3-none-any.whl
+python -m pip install --no-index dist/atharnex_signaltrace-0.2.7-py3-none-any.whl
 signaltrace inspect /path/to/evidence.bin --output record.json
 signaltrace verify /path/to/evidence.bin record.json
 ```
@@ -160,3 +160,27 @@ the complete destination against the evidence record. A failed run may
 leave a partial file. Treat it as unverified until the command succeeds.
 Use one writer per destination. This resumes copying but rereads bytes
 to verify them. The evidence record must already be trusted.
+
+### Review a historical checkpoint
+
+A separately registered `time_witness` signs a time observation over the
+exact already-signed checkpoint. Give the sender and witness registrations
+canonical UTC `valid_from` and `valid_until` values such as
+`2026-12-13T00:00:00Z`; their validity interval excludes the end.
+The witness uses its own key and operator ID on a workstation with a
+trusted clock.
+
+```sh
+signaltrace-checkpoint attest-checkpoint audit.json trust.json SCOPE checkpoint.json witness-encrypted.pem observation.json --expected-head RETAINED_HEAD
+signaltrace-checkpoint verify-historical audit.json updated-trust.json SCOPE checkpoint.json observation.json --expected-head RETAINED_HEAD --expected-registry-sha256 RETAINED_POLICY_DIGEST
+```
+
+The verifier must obtain the updated registry and its canonical-JSON
+SHA-256 through a trusted independent process. Its administrator can
+mark the sender key retired or revoked, providing canonical UTC
+`revoked_at` for a revoked key. The verifier requires the observation to
+precede that revocation and requires an active witness. The observation
+attests that the checkpoint existed by the observed time and evaluates
+key policy at that time. It is not proof of the exact signing instant,
+an RFC 3161 timestamp, or historical validation of a recipient receipt.
+The ordinary current-trust verification path still rejects inactive keys.
