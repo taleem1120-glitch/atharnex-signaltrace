@@ -30,3 +30,20 @@ jobs:
           python -m pip install -r requirements.txt -r requirements-test.txt
       - name: Run automated tests
         run: python -m pytest -q
+      - name: Build and exercise the offline CLI wheel
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          python -m pip install 'setuptools>=77'
+          python -m pip wheel --no-build-isolation --no-deps --no-index . -w dist
+          python -m venv "$RUNNER_TEMP/signaltrace-smoke"
+          smoke="$RUNNER_TEMP/signaltrace-smoke"
+          "$smoke/bin/python" -m pip install --no-index --no-deps dist/*.whl
+          cd "$smoke"
+          printf 'original evidence\n' > evidence.bin
+          bin/signaltrace inspect evidence.bin --output record.json
+          bin/signaltrace verify evidence.bin record.json
+          printf 'mutation\n' >> evidence.bin
+          result=0
+          bin/signaltrace verify evidence.bin record.json || result=$?
+          test "$result" -eq 1

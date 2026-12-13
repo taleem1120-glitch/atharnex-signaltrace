@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "atharnex-signaltrace"
+version = "0.2.0"
+description = "Local forensic evidence integrity and signed custody verification"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+license-files = ["LICENSE"]
+
+[project.optional-dependencies]
+images = ["Pillow>=10.4,<13"]
+signing = ["cryptography==50.0.0"]
+
+[project.scripts]
+signaltrace = "signaltrace:main"
+signaltrace-checkpoint = "signed_checkpoint:main"
+
+[tool.setuptools]
+py-modules = ["signaltrace", "signed_checkpoint"]

@@ -25,7 +25,21 @@
 
 ## Install and run locally
 
-Requires Python 3.10+.
+Requires Python 3.10+. Build the CLI wheel from a local checkout using
+`python -m pip wheel --no-build-isolation --no-deps . -w dist` with
+setuptools 77 or later. Install the resulting wheel into a clean environment:
+
+```bash
+python -m pip install --no-index dist/atharnex_signaltrace-0.2.0-py3-none-any.whl
+signaltrace inspect /path/to/evidence.bin --output record.json
+signaltrace verify /path/to/evidence.bin record.json
+```
+
+Base CLI installation has no third-party runtime requirements. Install the
+`signing` extra for `signaltrace-checkpoint` or the `images` extra for
+image metadata. For offline installation of an extra, supply its wheels
+from an approved local wheelhouse. The Streamlit UI uses the separate
+setup below.
 
 ```bash
 python -m pip install -r requirements.txt
