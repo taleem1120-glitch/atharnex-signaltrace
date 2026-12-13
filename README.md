@@ -1,4 +1,4 @@
-# ATHARNEX SignalTrace v0.2.4
+# ATHARNEX SignalTrace v0.2.5
 
 **Evidence integrity and defensive digital-file triage — research prototype.** This is an improved release, **not** a validated forensic product, manipulation detector, or legal chain-of-custody certificate.
 
@@ -30,7 +30,7 @@ Requires Python 3.10+. Build the CLI wheel from a local checkout using
 setuptools 77 or later. Install the resulting wheel into a clean environment:
 
 ```bash
-python -m pip install --no-index dist/atharnex_signaltrace-0.2.4-py3-none-any.whl
+python -m pip install --no-index dist/atharnex_signaltrace-0.2.5-py3-none-any.whl
 signaltrace inspect /path/to/evidence.bin --output record.json
 signaltrace verify /path/to/evidence.bin record.json
 ```
@@ -137,3 +137,10 @@ Verification of the receipt checks the two signatures and their binding
 to the exact transfer. To check the current bytes again, use
 `verify-handoff`. Registrations must be active at verification time.
 This workflow has no trusted signing timestamp.
+
+For larger evidence on a trusted local workstation, add `--large-files`
+to `inspect`, `verify`, `verify-case --evidence-dir`, `verify-handoff`, or
+`accept-handoff`. This opt-in allows up to 1 GiB per original using the
+same streaming hash and before/after file identity checks. The default
+including the web application remains 256 MiB. If interrupted, rerun
+verification from the start of the file.

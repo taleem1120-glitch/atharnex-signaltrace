@@ -13,7 +13,7 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 
-from signaltrace import EvidenceError, _stable_evidence, canonical_json, load_json, verify_audit, verify_case_manifest, verify_case_files
+from signaltrace import MAX_EVIDENCE_BYTES, MAX_LOCAL_EVIDENCE_BYTES, EvidenceError, _stable_evidence, canonical_json, load_json, verify_audit, verify_case_manifest, verify_case_files
 
 SCHEMA = 'atharnex.signaltrace.signed-checkpoint.v1'
 IDENTIFIER = re.compile(r'[A-Za-z0-9][A-Za-z0-9._:-]{0,119}\Z')
@@ -109,10 +109,10 @@ def _verify_transfer(log, checkpoint, scope, registry, manifest, expected_head):
     return signer
 
 
-def review_handoff(log, checkpoint, scope, registry, manifest, directory, *, expected_head):
+def review_handoff(log, checkpoint, scope, registry, manifest, directory, *, expected_head, max_bytes=MAX_EVIDENCE_BYTES):
     """Verify the signed transfer event binds this exact case to its received files."""
     signer = _verify_transfer(log, checkpoint, scope, registry, manifest, expected_head)
-    verification = verify_case_files(manifest, directory)
+    verification = verify_case_files(manifest, directory, max_bytes=max_bytes)
     return {'verified': verification['files_verified'], 'checkpoint': signer,
             'case_manifest_sha256': manifest['manifest_sha256'], **verification}
 
@@ -130,11 +130,11 @@ def _receipt_body(checkpoint, manifest, sender, receiver, key_id):
     }
 
 
-def accept_handoff(log, checkpoint, scope, registry, manifest, directory, private_key, *, expected_head):
+def accept_handoff(log, checkpoint, scope, registry, manifest, directory, private_key, *, expected_head, max_bytes=MAX_EVIDENCE_BYTES):
     if not isinstance(private_key, Ed25519PrivateKey):
         raise EvidenceError('An Ed25519 recipient key is required.')
     result = review_handoff(log, checkpoint, scope, registry, manifest, directory,
-                            expected_head=expected_head)
+                            expected_head=expected_head, max_bytes=max_bytes)
     if not result['verified']:
         raise EvidenceError('Received evidence does not match the signed handoff.')
     fingerprint = _fingerprint(private_key.public_key())
@@ -195,12 +195,14 @@ def main():
         command.add_argument('--expected-head', required=True)
         if action != 'verify-receipt':
             command.add_argument('evidence_dir')
+            command.add_argument('--large-files', action='store_true', help='Allow local evidence files up to 1 GiB each')
         if action == 'accept-handoff':
             command.add_argument('encrypted_private_key', type=Path)
             command.add_argument('new_receipt', type=Path)
         elif action == 'verify-receipt':
             command.add_argument('receipt')
     args = parser.parse_args()
+    max_bytes = MAX_LOCAL_EVIDENCE_BYTES if getattr(args, "large_files", False) else MAX_EVIDENCE_BYTES
     try:
         log = load_json(args.audit)
         registry = load_json(args.registry)
@@ -213,7 +215,8 @@ def main():
             if args.command == 'accept-handoff':
                 key = _read_signing_key(args.encrypted_private_key)
                 receipt = accept_handoff(log, checkpoint, args.scope, registry, manifest,
-                                         args.evidence_dir, key, expected_head=args.expected_head)
+                                         args.evidence_dir, key, expected_head=args.expected_head,
+                                         max_bytes=max_bytes)
                 _save_signed(receipt, args.new_receipt)
             elif args.command == 'verify-receipt':
                 result = verify_receipt(log, checkpoint, args.scope, registry, manifest,
@@ -221,7 +224,8 @@ def main():
                 print(json.dumps({'receipt_verified': True, **result}))
             else:
                 result = review_handoff(log, checkpoint, args.scope, registry, manifest,
-                                        args.evidence_dir, expected_head=args.expected_head)
+                                        args.evidence_dir, expected_head=args.expected_head,
+                                        max_bytes=max_bytes)
                 print(json.dumps(result, ensure_ascii=False, indent=2))
                 if not result['verified']:
                     raise SystemExit(1)

@@ -17,9 +17,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-VERSION = '0.2.4'
+VERSION = '0.2.5'
 CHUNK_SIZE = 1024 * 1024
 MAX_EVIDENCE_BYTES = 256 * 1024 * 1024
+MAX_LOCAL_EVIDENCE_BYTES = 1024 * 1024 * 1024
 MAX_MANIFEST_ITEMS = 1000
 MAX_REPORT_BYTES = 10 * 1024 * 1024
 HEX64 = re.compile(r'^[0-9a-f]{64}$')
@@ -37,15 +38,17 @@ def digest_json(obj: Any) -> str:
     return hashlib.sha256(canonical_json(obj)).hexdigest()
 
 
-def _regular_path(path: str | Path) -> Path:
+def _regular_path(path: str | Path, *, max_bytes=MAX_EVIDENCE_BYTES) -> Path:
+    if type(max_bytes) is not int or not 0 <= max_bytes <= MAX_LOCAL_EVIDENCE_BYTES:
+        raise EvidenceError('Invalid local evidence size limit.')
     p = Path(path)
     if p.is_symlink():
         raise EvidenceError('Symlinks are not accepted (source could change).')
     info = p.stat()
     if not stat.S_ISREG(info.st_mode):
         raise EvidenceError('Only regular files are supported.')
-    if info.st_size > MAX_EVIDENCE_BYTES:
-        raise EvidenceError(f'File exceeds {MAX_EVIDENCE_BYTES} byte limit.')
+    if info.st_size > max_bytes:
+        raise EvidenceError(f'File exceeds {max_bytes} byte limit.')
     return p
 
 
@@ -54,13 +57,13 @@ def _file_identity(info):
 
 
 @contextmanager
-def _stable_evidence(path: str | Path):
-    path = _regular_path(path)
+def _stable_evidence(path: str | Path, *, max_bytes=MAX_EVIDENCE_BYTES):
+    path = _regular_path(path, max_bytes=max_bytes)
     flags = (os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0)
              | getattr(os, 'O_NONBLOCK', 0) | getattr(os, 'O_BINARY', 0))
     with os.fdopen(os.open(path, flags), 'rb') as stream:
         opened = os.fstat(stream.fileno())
-        if not stat.S_ISREG(opened.st_mode) or opened.st_size > MAX_EVIDENCE_BYTES:
+        if not stat.S_ISREG(opened.st_mode) or opened.st_size > max_bytes:
             raise EvidenceError('Opened object must be a regular file within the evidence size limit.')
         identity = _file_identity(opened)
         if identity != _file_identity(path.lstat()):
@@ -134,9 +137,10 @@ def _media_metadata(stream, filename: str) -> dict:
 
 
 def inspect_file(path: str | Path, *, evidence_label: str | None = None,
-                 acquisition_note: str = 'Not provided', acquired_at_utc: str | None = None) -> dict:
+                 acquisition_note: str = 'Not provided', acquired_at_utc: str | None = None,
+                 max_bytes=MAX_EVIDENCE_BYTES) -> dict:
     p = Path(path)
-    with _stable_evidence(p) as (stream, info):
+    with _stable_evidence(p, max_bytes=max_bytes) as (stream, info):
         fingerprint = _hash_stream(stream, info.st_size)
         metadata = _media_metadata(stream, p.name)
     label = evidence_label if evidence_label is not None else p.name
@@ -170,11 +174,11 @@ def _validate_record(record: Any) -> dict:
     return record
 
 
-def verify_record(path: str | Path, record: dict) -> dict:
+def verify_record(path: str | Path, record: dict, *, max_bytes=MAX_EVIDENCE_BYTES) -> dict:
     record = _validate_record(record)
     record_core = {k:v for k,v in record.items() if k != 'record_sha256'}
     intact = digest_json(record_core) == record['record_sha256']
-    with _stable_evidence(path) as (stream, info):
+    with _stable_evidence(path, max_bytes=max_bytes) as (stream, info):
         actual = _hash_stream(stream, info.st_size)
         size_ok = info.st_size == record['size_bytes']
     return {'record_integrity_matches': intact,
@@ -248,7 +252,7 @@ def verify_case_manifest(manifest: Any) -> bool:
     except (EvidenceError, ValueError, TypeError): return False
 
 
-def verify_case_files(manifest, directory):
+def verify_case_files(manifest, directory, *, max_bytes=MAX_EVIDENCE_BYTES):
     """Verify each original in a dedicated flat evidence directory."""
     if not verify_case_manifest(manifest):
         raise EvidenceError('Case manifest checksum or records are invalid.')
@@ -276,7 +280,7 @@ def verify_case_files(manifest, directory):
     for record in manifest['evidence_records']:
         name = record['original_filename']
         try:
-            checked = verify_record(root / name, record)
+            checked = verify_record(root / name, record, max_bytes=max_bytes)
             status = 'match' if checked['verified'] else 'mismatch'
         except FileNotFoundError:
             status = 'missing'
@@ -354,10 +358,14 @@ def main() -> None:
     manifest.add_argument('records')
     manifest.add_argument('--output', required=True)
     d.add_argument('--expected-head', metavar='SHA256', help='Independently retained audit head')
+    for command in (a, b, c):
+        command.add_argument('--large-files', action='store_true',
+                             help='Allow local evidence files up to 1 GiB each')
     args = parser.parse_args()
+    max_bytes = MAX_LOCAL_EVIDENCE_BYTES if getattr(args, 'large_files', False) else MAX_EVIDENCE_BYTES
     try:
         if args.command == 'inspect':
-            result = inspect_file(args.file, evidence_label=args.label, acquisition_note=args.note)
+            result = inspect_file(args.file, evidence_label=args.label, acquisition_note=args.note, max_bytes=max_bytes)
             _write_report(result, args.output)
         elif args.command == 'build-audit':
             events = load_json(args.events)
@@ -373,7 +381,7 @@ def main() -> None:
         elif args.command == 'build-case':
             _write_report(build_case_manifest(args.case_id, load_json(args.records)), args.output)
         elif args.command == 'verify':
-            verdict = verify_record(args.file, load_json(args.record)); print(json.dumps(verdict,indent=2))
+            verdict = verify_record(args.file, load_json(args.record), max_bytes=max_bytes); print(json.dumps(verdict,indent=2))
             if not verdict['verified']: raise SystemExit(1)
         elif args.command == 'verify-case':
             document = load_json(args.manifest)
@@ -381,7 +389,7 @@ def main() -> None:
                 ok = verify_case_manifest(document)
                 print(json.dumps({'manifest_verified': ok}))
             else:
-                result = verify_case_files(document, args.evidence_dir)
+                result = verify_case_files(document, args.evidence_dir, max_bytes=max_bytes)
                 ok = result['files_verified']
                 print(json.dumps(result, indent=2, ensure_ascii=False))
             if not ok: raise SystemExit(1)

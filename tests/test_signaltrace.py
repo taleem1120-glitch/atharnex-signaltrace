@@ -217,3 +217,20 @@ def test_case_files_reports_matches_missing_changes_and_extras(tmp_path):
     assert not result['files_verified']
     assert [row['status'] for row in result['files']] == ['mismatch', 'missing', 'match']
     assert result['unexpected_entries'] == ['extra.bin']
+
+
+def test_explicit_file_limit_is_enforced_at_ingest_and_review(tmp_path):
+    from signaltrace import MAX_LOCAL_EVIDENCE_BYTES, verify_case_files
+
+    evidence = tmp_path / 'large.bin'
+    evidence.write_bytes(b'0123456789')
+    with pytest.raises(EvidenceError, match='byte limit'):
+        inspect_file(evidence, max_bytes=9)
+    record = inspect_file(evidence, max_bytes=10)
+    with pytest.raises(EvidenceError, match='byte limit'):
+        verify_record(evidence, record, max_bytes=9)
+    with pytest.raises(EvidenceError, match='Invalid local evidence size limit'):
+        inspect_file(evidence, max_bytes=MAX_LOCAL_EVIDENCE_BYTES + 1)
+    manifest = build_case_manifest('case', [record])
+    assert not verify_case_files(manifest, tmp_path, max_bytes=9)['files_verified']
+    assert verify_case_files(manifest, tmp_path, max_bytes=10)['files_verified']
