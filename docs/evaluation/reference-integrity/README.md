@@ -51,3 +51,14 @@ and 68.65 ms. GNU sha256sum took 10.55 ms for its narrower hash check.
 The integrated report also surfaced the substituted, missing and extra
 files in the differentiated test. This is a local process benchmark,
 not a study of human effort or a production forensic certification.
+
+## Installed signed handoff acceptance
+
+With the 0.2.2 wheel and the signing extra installed in an isolated
+environment, run `python docs/evaluation/reference-integrity/check_installed_handoff.py /path/to/venv/bin`
+using that environment's Python. On Windows the executable directory is
+`Scripts`; the recorded run used Linux. The script generates a synthetic
+transfer and an ephemeral signer, then exercises the installed commands.
+The valid handoff must pass. A wrong retained head, a substitute manifest,
+changed bytes, and a missing original must be rejected. The signer and
+recipient are simulated in this test.
