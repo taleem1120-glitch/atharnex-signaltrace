@@ -34,3 +34,20 @@ same signature after changing the operator identity. This checks signature
 interoperability. SignalTrace separately validates the audit chain and
 trust registry. The run does not establish an institutional identity or
 production key custody process.
+
+## Review a full case directory
+
+Run `signaltrace verify-case case.json --evidence-dir ./originals`.
+Provide a dedicated flat folder containing the originals under their
+recorded filenames. The result includes each file's status and lists
+unexpected entries. Retain a trusted case manifest from the sender.
+An internal manifest checksum cannot authenticate a replacement manifest.
+
+Reproduce the generated 20-file benchmark from the repository root with
+`PYTHONPATH=. python docs/evaluation/reference-integrity/compare_case_review.py signaltrace.py`.
+The previous separate inspection steps required 21 command invocations
+and a median of 1,469.68 ms. The integrated review took one invocation
+and 68.65 ms. GNU sha256sum took 10.55 ms for its narrower hash check.
+The integrated report also surfaced the substituted, missing and extra
+files in the differentiated test. This is a local process benchmark,
+not a study of human effort or a production forensic certification.

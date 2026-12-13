@@ -1,0 +1,128 @@
+{
+  "files": 20,
+  "bytes_per_file": 262144,
+  "timing": {
+    "previous_workflow": {
+      "invocations": 21,
+      "samples_ms": [
+        1547.15,
+        1306.99,
+        1221.9,
+        1581.99,
+        1469.68
+      ],
+      "median_ms": 1469.68
+    },
+    "case_review": {
+      "invocations": 1,
+      "samples_ms": [
+        78.05,
+        68.65,
+        72.31,
+        63.48,
+        58.18
+      ],
+      "median_ms": 68.65
+    },
+    "gnu_hashes_only": {
+      "invocations": 1,
+      "samples_ms": [
+        8.3,
+        9.8,
+        17.61,
+        10.55,
+        11.94
+      ],
+      "median_ms": 10.55
+    }
+  },
+  "altered_handoff": {
+    "manifest_verified": true,
+    "files_verified": false,
+    "files": [
+      {
+        "filename": "item-00.bin",
+        "status": "mismatch"
+      },
+      {
+        "filename": "item-01.bin",
+        "status": "missing"
+      },
+      {
+        "filename": "item-02.bin",
+        "status": "match"
+      },
+      {
+        "filename": "item-03.bin",
+        "status": "match"
+      },
+      {
+        "filename": "item-04.bin",
+        "status": "match"
+      },
+      {
+        "filename": "item-05.bin",
+        "status": "match"
+      },
+      {
+        "filename": "item-06.bin",
+        "status": "match"
+      },
+      {
+        "filename": "item-07.bin",
+        "status": "match"
+      },
+      {
+        "filename": "item-08.bin",
+        "status": "match"
+      },
+      {
+        "filename": "item-09.bin",
+        "status": "match"
+      },
+      {
+        "filename": "item-10.bin",
+        "status": "match"
+      },
+      {
+        "filename": "item-11.bin",
+        "status": "match"
+      },
+      {
+        "filename": "item-12.bin",
+        "status": "match"
+      },
+      {
+        "filename": "item-13.bin",
+        "status": "match"
+      },
+      {
+        "filename": "item-14.bin",
+        "status": "match"
+      },
+      {
+        "filename": "item-15.bin",
+        "status": "match"
+      },
+      {
+        "filename": "item-16.bin",
+        "status": "match"
+      },
+      {
+        "filename": "item-17.bin",
+        "status": "match"
+      },
+      {
+        "filename": "item-18.bin",
+        "status": "match"
+      },
+      {
+        "filename": "item-19.bin",
+        "status": "match"
+      }
+    ],
+    "unexpected_entries": [
+      "unexpected.bin"
+    ]
+  }
+}

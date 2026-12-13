@@ -248,6 +248,46 @@ def verify_case_manifest(manifest: Any) -> bool:
     except (EvidenceError, ValueError, TypeError): return False
 
 
+def verify_case_files(manifest, directory):
+    """Verify each original in a dedicated flat evidence directory."""
+    if not verify_case_manifest(manifest):
+        raise EvidenceError('Case manifest checksum or records are invalid.')
+    root = Path(directory)
+    if root.is_symlink() or not root.is_dir():
+        raise EvidenceError('Evidence directory must be a local directory, not a symlink.')
+    names = {}
+    for record in manifest['evidence_records']:
+        name = record.get('original_filename')
+        if (not isinstance(name, str) or not name or name in ('.', '..')
+                or any(char in name for char in ('/', chr(92), ':', chr(0)))
+                or name != name.rstrip(' .') or name.casefold() in names):
+            raise EvidenceError('Manifest contains an unsafe or ambiguous filename.')
+        names[name.casefold()] = name
+
+    expected = set(names.values())
+    unexpected = []
+    for entry in root.iterdir():
+        if entry.name not in expected:
+            unexpected.append(entry.name)
+            if len(unexpected) >= MAX_MANIFEST_ITEMS:
+                raise EvidenceError('Evidence directory exceeds the unexpected-entry limit.')
+
+    files = []
+    for record in manifest['evidence_records']:
+        name = record['original_filename']
+        try:
+            checked = verify_record(root / name, record)
+            status = 'match' if checked['verified'] else 'mismatch'
+        except FileNotFoundError:
+            status = 'missing'
+        except (EvidenceError, OSError):
+            status = 'missing' if not (root / name).exists() and not (root / name).is_symlink() else 'unreadable'
+        files.append({'filename': name, 'status': status})
+    return {'manifest_verified': True, 'files_verified': not unexpected and all(
+        item['status'] == 'match' for item in files), 'files': files,
+        'unexpected_entries': sorted(unexpected)}
+
+
 def _unique_json_fields(pairs):
     result = {}
     for key, value in pairs:
@@ -303,6 +343,7 @@ def main() -> None:
     a = sub.add_parser('inspect'); a.add_argument('file'); a.add_argument('--output'); a.add_argument('--label'); a.add_argument('--note',default='Not provided')
     b = sub.add_parser('verify'); b.add_argument('file'); b.add_argument('record')
     c = sub.add_parser('verify-case'); c.add_argument('manifest')
+    c.add_argument('--evidence-dir', help='Verify all original files in a dedicated flat directory')
     d = sub.add_parser('verify-audit'); d.add_argument('audit')
     audit = sub.add_parser('build-audit', help='Build a hash-linked audit from a JSON event array')
     audit.add_argument('events')
@@ -325,7 +366,14 @@ def main() -> None:
             verdict = verify_record(args.file, load_json(args.record)); print(json.dumps(verdict,indent=2))
             if not verdict['verified']: raise SystemExit(1)
         elif args.command == 'verify-case':
-            ok = verify_case_manifest(load_json(args.manifest)); print(json.dumps({'manifest_verified':ok}));
+            document = load_json(args.manifest)
+            if args.evidence_dir is None:
+                ok = verify_case_manifest(document)
+                print(json.dumps({'manifest_verified': ok}))
+            else:
+                result = verify_case_files(document, args.evidence_dir)
+                ok = result['files_verified']
+                print(json.dumps(result, indent=2, ensure_ascii=False))
             if not ok: raise SystemExit(1)
         else:
             ok = verify_audit(load_json(args.audit), expected_head=args.expected_head)

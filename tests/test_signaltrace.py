@@ -201,3 +201,19 @@ def test_case_manifest_does_not_share_caller_records(tmp_path):
     manifest = build_case_manifest('case-1', [record])
     record['sha256'] = '0' * 64
     assert verify_case_manifest(manifest)
+
+
+def test_case_files_reports_matches_missing_changes_and_extras(tmp_path):
+    from signaltrace import verify_case_files
+
+    for name in ('first.bin', 'second.bin', 'third.bin'):
+        (tmp_path / name).write_bytes(name.encode())
+    manifest = build_case_manifest('case', [inspect_file(path) for path in sorted(tmp_path.iterdir())])
+    assert verify_case_files(manifest, tmp_path)['files_verified']
+    (tmp_path / 'first.bin').write_bytes(b'changed')
+    (tmp_path / 'second.bin').unlink()
+    (tmp_path / 'extra.bin').touch()
+    result = verify_case_files(manifest, tmp_path)
+    assert not result['files_verified']
+    assert [row['status'] for row in result['files']] == ['mismatch', 'missing', 'match']
+    assert result['unexpected_entries'] == ['extra.bin']
