@@ -1,4 +1,4 @@
-# ATHARNEX SignalTrace v0.2.3
+# ATHARNEX SignalTrace v0.2.4
 
 **Evidence integrity and defensive digital-file triage — research prototype.** This is an improved release, **not** a validated forensic product, manipulation detector, or legal chain-of-custody certificate.
 
@@ -30,7 +30,7 @@ Requires Python 3.10+. Build the CLI wheel from a local checkout using
 setuptools 77 or later. Install the resulting wheel into a clean environment:
 
 ```bash
-python -m pip install --no-index dist/atharnex_signaltrace-0.2.3-py3-none-any.whl
+python -m pip install --no-index dist/atharnex_signaltrace-0.2.4-py3-none-any.whl
 signaltrace inspect /path/to/evidence.bin --output record.json
 signaltrace verify /path/to/evidence.bin record.json
 ```
@@ -122,3 +122,18 @@ signaltrace-checkpoint verify-handoff audit.json trust.json SCOPE checkpoint.jso
 The command verifies the signature, requires the retained head, matches
 the final transfer event to the manifest, and checks every original.
 The original files go in a dedicated flat directory.
+
+The recipient can issue a separate signed acknowledgement after checking
+all originals. Register their key with role `receipt_signer` for the same
+scope in the independently distributed trust registry. The recipient's
+operator ID and key must differ from the sender's.
+
+```sh
+signaltrace-checkpoint accept-handoff audit.json trust.json SCOPE checkpoint.json case.json originals/ recipient-encrypted.pem receipt.json --expected-head TRUSTED_HEAD_SHA256
+signaltrace-checkpoint verify-receipt audit.json trust.json SCOPE checkpoint.json case.json receipt.json --expected-head TRUSTED_HEAD_SHA256
+```
+
+Verification of the receipt checks the two signatures and their binding
+to the exact transfer. To check the current bytes again, use
+`verify-handoff`. Registrations must be active at verification time.
+This workflow has no trusted signing timestamp.

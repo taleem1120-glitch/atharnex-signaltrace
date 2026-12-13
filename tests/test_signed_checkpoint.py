@@ -118,3 +118,47 @@ def test_handoff_binds_signed_transfer_to_case_and_received_bytes(tmp_path):
     assert not review(manifest)['verified']
     source.unlink()
     assert review(manifest)['files'][0]['status'] == 'missing'
+
+
+def test_recipient_receipt_binds_distinct_identity_and_exact_transfer(tmp_path):
+    from signaltrace import build_case_manifest, inspect_file
+    from signed_checkpoint import accept_handoff, verify_receipt
+
+    original = tmp_path / 'sample.bin'
+    original.write_bytes(b'original evidence')
+    manifest = build_case_manifest('case-1', [inspect_file(original)])
+    transfer = {'action': 'transfer', 'case_manifest_sha256': manifest['manifest_sha256']}
+    audit = build_audit([transfer])
+    sender, sender_entry = provision('sender')
+    receiver, receiver_entry = provision('receiver')
+    receiver_entry['role'] = 'receipt_signer'
+    registry = [sender_entry, receiver_entry]
+    checkpoint = sign_checkpoint(audit, 'case-1', sender, registry)
+    head = audit['head_sha256']
+    receipt = accept_handoff(audit, checkpoint, 'case-1', registry, manifest, tmp_path,
+                             receiver, expected_head=head)
+    result = verify_receipt(audit, checkpoint, 'case-1', registry, manifest, receipt, expected_head=head)
+    assert result['recipient_operator_id'] == 'receiver'
+    with pytest.raises(EvidenceError):
+        verify_receipt(audit, checkpoint, 'case-1', registry, manifest,
+                       {**receipt, 'signature': 'A' * 86 + '=='}, expected_head=head)
+    with pytest.raises(EvidenceError):
+        verify_receipt(audit, checkpoint, 'case-1',
+                       [sender_entry, {**receiver_entry, 'status': 'revoked'}],
+                       manifest, receipt, expected_head=head)
+    with pytest.raises(EvidenceError):
+        accept_handoff(audit, checkpoint, 'case-1', registry, manifest, tmp_path,
+                       sender, expected_head=head)
+    with pytest.raises(EvidenceError, match='distinct'):
+        accept_handoff(audit, checkpoint, 'case-1',
+                       [sender_entry, {**receiver_entry, 'operator_id': 'sender'}], manifest, tmp_path,
+                       receiver, expected_head=head)
+    later = build_audit([{'action': 'review'}, transfer])
+    later_checkpoint = sign_checkpoint(later, 'case-1', sender, registry)
+    with pytest.raises(EvidenceError, match='exact signed transfer'):
+        verify_receipt(later, later_checkpoint, 'case-1', registry, manifest, receipt,
+                       expected_head=later['head_sha256'])
+    original.write_bytes(b'wrong evidence')
+    with pytest.raises(EvidenceError, match='does not match'):
+        accept_handoff(audit, checkpoint, 'case-1', registry, manifest, tmp_path,
+                       receiver, expected_head=head)

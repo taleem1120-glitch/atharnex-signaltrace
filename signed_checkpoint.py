@@ -30,7 +30,7 @@ def _fingerprint(key):
     return sha256(raw).hexdigest()
 
 
-def _trusted_entry(registry, fingerprint, scope):
+def _trusted_entry(registry, fingerprint, scope, *, role="checkpoint_signer"):
     if not isinstance(registry, list) or len(registry) > MAX_TRUST_ENTRIES:
         raise EvidenceError('Invalid trusted operator registry.')
     matches = [entry for entry in registry if isinstance(entry, dict)
@@ -39,7 +39,7 @@ def _trusted_entry(registry, fingerprint, scope):
         raise EvidenceError('Key must have exactly one trusted registration.')
     entry = matches[0]
     scopes = entry.get('scopes')
-    if (entry.get('status') != 'active' or entry.get('role') != 'checkpoint_signer'
+    if (entry.get('status') != 'active' or entry.get('role') != role
             or not _valid_id(entry.get('operator_id')) or not isinstance(scopes, list)
             or scope not in scopes):
         raise EvidenceError('Operator key is revoked or unauthorized for this scope.')
@@ -79,7 +79,12 @@ def verify_checkpoint(log, checkpoint, scope, registry, *, expected_head=None):
         raise EvidenceError('Checkpoint does not match the requested audit, scope and signer.')
     if expected_head is not None and not verify_audit(log, expected_head=expected_head):
         raise EvidenceError('Audit does not match the independently retained latest head.')
-    encoded = checkpoint.get('signature')
+    _verify_signature(checkpoint, expected, key)
+    return expected
+
+
+def _verify_signature(document, expected, key):
+    encoded = document.get('signature')
     if not isinstance(encoded, str) or len(encoded) != 88:
         raise EvidenceError('Invalid Ed25519 signature encoding.')
     try:
@@ -89,11 +94,9 @@ def verify_checkpoint(log, checkpoint, scope, registry, *, expected_head=None):
         key.verify(signature, canonical_json(expected))
     except (InvalidSignature, ValueError, binascii.Error) as error:
         raise EvidenceError('Checkpoint signature verification failed.') from error
-    return expected
 
 
-def review_handoff(log, checkpoint, scope, registry, manifest, directory, *, expected_head):
-    """Verify the signed transfer event binds this exact case to its received files."""
+def _verify_transfer(log, checkpoint, scope, registry, manifest, expected_head):
     if expected_head is None:
         raise EvidenceError('An independently retained audit head is required.')
     signer = verify_checkpoint(log, checkpoint, scope, registry, expected_head=expected_head)
@@ -103,9 +106,71 @@ def review_handoff(log, checkpoint, scope, registry, manifest, directory, *, exp
     if (event.get('action') != 'transfer'
             or event.get('case_manifest_sha256') != manifest['manifest_sha256']):
         raise EvidenceError('Signed transfer does not bind this case manifest.')
+    return signer
+
+
+def review_handoff(log, checkpoint, scope, registry, manifest, directory, *, expected_head):
+    """Verify the signed transfer event binds this exact case to its received files."""
+    signer = _verify_transfer(log, checkpoint, scope, registry, manifest, expected_head)
     verification = verify_case_files(manifest, directory)
     return {'verified': verification['files_verified'], 'checkpoint': signer,
             'case_manifest_sha256': manifest['manifest_sha256'], **verification}
+
+
+def _receipt_body(checkpoint, manifest, sender, receiver, key_id):
+    if sender['key_id'] == key_id or sender['operator_id'] == receiver['operator_id']:
+        raise EvidenceError('The sender and recipient must have distinct registered identities and keys.')
+    return {
+        'schema': 'atharnex.signaltrace.handoff-receipt.v1',
+        'scope': sender['scope'],
+        'transfer_checkpoint_sha256': sha256(canonical_json(checkpoint)).hexdigest(),
+        'case_manifest_sha256': manifest['manifest_sha256'],
+        'recipient_operator_id': receiver['operator_id'],
+        'recipient_key_id': key_id,
+    }
+
+
+def accept_handoff(log, checkpoint, scope, registry, manifest, directory, private_key, *, expected_head):
+    if not isinstance(private_key, Ed25519PrivateKey):
+        raise EvidenceError('An Ed25519 recipient key is required.')
+    result = review_handoff(log, checkpoint, scope, registry, manifest, directory,
+                            expected_head=expected_head)
+    if not result['verified']:
+        raise EvidenceError('Received evidence does not match the signed handoff.')
+    fingerprint = _fingerprint(private_key.public_key())
+    receiver, _ = _trusted_entry(registry, fingerprint, scope, role='receipt_signer')
+    body = _receipt_body(checkpoint, manifest, result['checkpoint'], receiver, fingerprint)
+    return {**body, 'signature': base64.b64encode(private_key.sign(canonical_json(body))).decode('ascii')}
+
+
+def verify_receipt(log, checkpoint, scope, registry, manifest, receipt, *, expected_head):
+    sender = _verify_transfer(log, checkpoint, scope, registry, manifest, expected_head)
+    if not isinstance(receipt, dict):
+        raise EvidenceError('Invalid receipt.')
+    fingerprint = receipt.get('recipient_key_id')
+    receiver, key = _trusted_entry(registry, fingerprint, scope, role='receipt_signer')
+    expected = _receipt_body(checkpoint, manifest, sender, receiver, fingerprint)
+    body = {name: value for name, value in receipt.items() if name != 'signature'}
+    if canonical_json(body) != canonical_json(expected):
+        raise EvidenceError('Receipt does not match the exact signed transfer.')
+    _verify_signature(receipt, expected, key)
+    return expected
+
+
+def _read_signing_key(path):
+    if not sys.stdin.isatty() or not sys.stderr.isatty():
+        raise EvidenceError('Signing requires a private interactive terminal for the passphrase.')
+    with _stable_evidence(path) as (stream, _):
+        pem = stream.read(MAX_KEY_BYTES + 1)
+    if len(pem) > MAX_KEY_BYTES or not pem.startswith(b'-----BEGIN ENCRYPTED PRIVATE KEY-----'):
+        raise EvidenceError('An encrypted PKCS#8 PEM key within the size limit is required.')
+    return serialization.load_pem_private_key(pem, getpass.getpass('Signing key passphrase: ').encode())
+
+
+def _save_signed(document, path):
+    with path.open('x', encoding='utf-8') as output:
+        json.dump(document, output, indent=2)
+        output.write('\n')
 
 
 def main():
@@ -123,34 +188,43 @@ def main():
     verification.add_argument('scope')
     verification.add_argument('checkpoint')
     verification.add_argument('--expected-head')
-    handoff = sub.add_parser('verify-handoff')
-    for arg in ('audit', 'registry', 'scope', 'checkpoint', 'manifest', 'evidence_dir'):
-        handoff.add_argument(arg)
-    handoff.add_argument('--expected-head', required=True)
+    for action in ('verify-handoff', 'accept-handoff', 'verify-receipt'):
+        command = sub.add_parser(action)
+        for arg in ('audit', 'registry', 'scope', 'checkpoint', 'manifest'):
+            command.add_argument(arg)
+        command.add_argument('--expected-head', required=True)
+        if action != 'verify-receipt':
+            command.add_argument('evidence_dir')
+        if action == 'accept-handoff':
+            command.add_argument('encrypted_private_key', type=Path)
+            command.add_argument('new_receipt', type=Path)
+        elif action == 'verify-receipt':
+            command.add_argument('receipt')
     args = parser.parse_args()
     try:
         log = load_json(args.audit)
         registry = load_json(args.registry)
         if args.command == 'sign':
-            if not sys.stdin.isatty() or not sys.stderr.isatty():
-                raise EvidenceError('Signing requires a private interactive terminal for the passphrase.')
-            with _stable_evidence(args.encrypted_private_key) as (stream, _):
-                pem = stream.read(MAX_KEY_BYTES + 1)
-            if len(pem) > MAX_KEY_BYTES or not pem.startswith(b'-----BEGIN ENCRYPTED PRIVATE KEY-----'):
-                raise EvidenceError('An encrypted PKCS#8 PEM key within the size limit is required.')
-            password = getpass.getpass('Signing key passphrase: ').encode()
-            key = serialization.load_pem_private_key(pem, password)
-            document = sign_checkpoint(log, args.scope, key, registry)
-            with args.new_checkpoint.open('x', encoding='utf-8') as output:
-                json.dump(document, output, indent=2)
-                output.write('\n')
-        elif args.command == 'verify-handoff':
-            result = review_handoff(log, load_json(args.checkpoint), args.scope, registry,
-                                    load_json(args.manifest), args.evidence_dir,
-                                    expected_head=args.expected_head)
-            print(json.dumps(result, ensure_ascii=False, indent=2))
-            if not result['verified']:
-                raise SystemExit(1)
+            key = _read_signing_key(args.encrypted_private_key)
+            _save_signed(sign_checkpoint(log, args.scope, key, registry), args.new_checkpoint)
+        elif args.command in ('verify-handoff', 'accept-handoff', 'verify-receipt'):
+            checkpoint = load_json(args.checkpoint)
+            manifest = load_json(args.manifest)
+            if args.command == 'accept-handoff':
+                key = _read_signing_key(args.encrypted_private_key)
+                receipt = accept_handoff(log, checkpoint, args.scope, registry, manifest,
+                                         args.evidence_dir, key, expected_head=args.expected_head)
+                _save_signed(receipt, args.new_receipt)
+            elif args.command == 'verify-receipt':
+                result = verify_receipt(log, checkpoint, args.scope, registry, manifest,
+                                        load_json(args.receipt), expected_head=args.expected_head)
+                print(json.dumps({'receipt_verified': True, **result}))
+            else:
+                result = review_handoff(log, checkpoint, args.scope, registry, manifest,
+                                        args.evidence_dir, expected_head=args.expected_head)
+                print(json.dumps(result, ensure_ascii=False, indent=2))
+                if not result['verified']:
+                    raise SystemExit(1)
         else:
             result = verify_checkpoint(log, load_json(args.checkpoint), args.scope, registry,
                                        expected_head=args.expected_head)
