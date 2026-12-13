@@ -1,4 +1,4 @@
-# ATHARNEX SignalTrace v0.2.10
+# ATHARNEX SignalTrace v0.2.11
 
 **Evidence integrity and defensive digital-file triage — research prototype.** This is an improved release, **not** a validated forensic product, manipulation detector, or legal chain-of-custody certificate.
 
@@ -30,7 +30,7 @@ Requires Python 3.10+. Build the CLI wheel from a local checkout using
 setuptools 77 or later. Install the resulting wheel into a clean environment:
 
 ```bash
-python -m pip install --no-index dist/atharnex_signaltrace-0.2.10-py3-none-any.whl
+python -m pip install --no-index dist/atharnex_signaltrace-0.2.11-py3-none-any.whl
 signaltrace inspect /path/to/evidence.bin --output record.json
 signaltrace verify /path/to/evidence.bin record.json
 ```
@@ -229,3 +229,24 @@ The verifier applies the independently pinned policy at each witness time
 and validates the same continuity and retained final receipt. This checks
 historical signed metadata. Recheck evidence files separately for their
 current integrity.
+
+### Resume chunk verification on a trusted Linux workstation
+
+Create the chunked record at intake, distribute it through the verified
+case manifest, and retain a private key for local progress files:
+
+```sh
+signaltrace inspect original.bin --chunk-hashes --output record.json
+signaltrace init-progress-key progress.key
+signaltrace verify-resumable received.bin record.json progress.json progress.key
+```
+
+Re-run the last command after interruption. A progress file authenticates
+the already verified prefix of chunks for the same file identity and Linux
+boot. Keep the key and the state in a private directory, on trusted local
+storage with reliable inode and change-time metadata. Use one verifier per
+state file. After a reboot or any identity change, start with a fresh
+state path and verify the whole file again. `--max-chunks` bounds a run for
+testing or scheduling and exits 3 when more work remains. Verification
+uses the trusted per-chunk hashes; use ordinary `verify` to recompute the
+entire-file SHA-256 independently.

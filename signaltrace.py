@@ -5,6 +5,7 @@ SHA-256 supports content equality; neither records nor hash chains authenticate 
 from __future__ import annotations
 import argparse
 import hashlib
+import hmac
 import json
 import math
 import mimetypes
@@ -15,9 +16,10 @@ from contextlib import contextmanager
 from copy import deepcopy
 from datetime import datetime, timezone
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import Any
 
-VERSION = '0.2.10'
+VERSION = '0.2.11'
 CHUNK_SIZE = 1024 * 1024
 MAX_EVIDENCE_BYTES = 256 * 1024 * 1024
 MAX_LOCAL_EVIDENCE_BYTES = 1024 * 1024 * 1024
@@ -73,7 +75,7 @@ def _stable_evidence(path: str | Path, *, max_bytes=MAX_EVIDENCE_BYTES):
             raise EvidenceError('Evidence changed during collection. Do not issue an integrity record.')
 
 
-def _hash_stream(stream, expected_size: int) -> str:
+def _hash_stream(stream, expected_size: int, chunk_hashes=None) -> str:
     h = hashlib.sha256()
     count = 0
     for chunk in iter(lambda: stream.read(CHUNK_SIZE), b''):
@@ -81,6 +83,8 @@ def _hash_stream(stream, expected_size: int) -> str:
         if count > expected_size:
             raise EvidenceError('Evidence grew during hashing.')
         h.update(chunk)
+        if chunk_hashes is not None:
+            chunk_hashes.append(hashlib.sha256(chunk).hexdigest())
     if count != expected_size:
         raise EvidenceError('Evidence size changed during hashing.')
     return h.hexdigest()
@@ -138,10 +142,11 @@ def _media_metadata(stream, filename: str) -> dict:
 
 def inspect_file(path: str | Path, *, evidence_label: str | None = None,
                  acquisition_note: str = 'Not provided', acquired_at_utc: str | None = None,
-                 max_bytes=MAX_EVIDENCE_BYTES) -> dict:
+                 max_bytes=MAX_EVIDENCE_BYTES, include_chunks=False) -> dict:
     p = Path(path)
     with _stable_evidence(p, max_bytes=max_bytes) as (stream, info):
-        fingerprint = _hash_stream(stream, info.st_size)
+        chunk_hashes = [] if include_chunks else None
+        fingerprint = _hash_stream(stream, info.st_size, chunk_hashes)
         metadata = _media_metadata(stream, p.name)
     label = evidence_label if evidence_label is not None else p.name
     if len(label) > 300 or len(acquisition_note) > 4000:
@@ -157,6 +162,9 @@ def inspect_file(path: str | Path, *, evidence_label: str | None = None,
                             'Untrusted file timestamps and self-reported acquisition data are not independently verified.',
                             'Header signatures cannot establish manipulation.',
                             'Record hashes and audit chains are not digital signatures or chain-of-custody certificates.']}
+    if include_chunks:
+        data['chunk_size'] = CHUNK_SIZE
+        data['chunk_sha256'] = chunk_hashes
     data['record_sha256'] = digest_json(data)
     return data
 
@@ -379,6 +387,79 @@ def resume_evidence_copy(source, destination, record, *, max_bytes=MAX_EVIDENCE_
             'copied_bytes': metadata.st_size - resumed, 'sha256': result['actual_file_sha256']}
 
 
+def _progress_mac(body, key):
+    return hmac.new(key, canonical_json(body), hashlib.sha256).hexdigest()
+
+
+def _save_progress(path, body, key):
+    document = canonical_json({'progress': body, 'mac': _progress_mac(body, key)})
+    temp = None
+    try:
+        with NamedTemporaryFile(dir=path.parent, prefix='.signaltrace-progress-', delete=False) as stream:
+            temp = Path(stream.name)
+            stream.write(document)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temp, path)
+    finally:
+        if temp is not None:
+            temp.unlink(missing_ok=True)
+
+
+def verify_with_progress(path, record, state_path, key, *, max_bytes=MAX_EVIDENCE_BYTES, max_chunks=None):
+    """Verify a trusted chunk record, keeping authenticated progress on the same Linux boot."""
+    if not isinstance(key, bytes) or len(key) != 32:
+        raise EvidenceError('A private 32-byte state key is required.')
+    if max_chunks is not None and (type(max_chunks) is not int or max_chunks < 1):
+        raise EvidenceError('Chunk budget must be a positive integer.')
+    record = _validate_record(record)
+    if digest_json({k: v for k, v in record.items() if k != 'record_sha256'}) != record['record_sha256']:
+        raise EvidenceError('Invalid evidence record checksum.')
+    hashes = record.get('chunk_sha256')
+    if (record.get('chunk_size') != CHUNK_SIZE or not isinstance(hashes, list)
+            or len(hashes) != (record['size_bytes'] + CHUNK_SIZE - 1) // CHUNK_SIZE
+            or any(not isinstance(digest, str) or not HEX64.fullmatch(digest) for digest in hashes)):
+        raise EvidenceError('A valid chunked evidence record is required.')
+    boot = Path('/proc/sys/kernel/random/boot_id')
+    if not boot.is_file():
+        raise EvidenceError('Resumable verification requires a Linux boot identity.')
+    state_path = Path(state_path)
+    if state_path.resolve() == Path(path).resolve() or state_path.is_symlink():
+        raise EvidenceError('State path must be separate from evidence and cannot be a symlink.')
+
+    with _stable_evidence(path, max_bytes=max_bytes) as (stream, metadata):
+        if metadata.st_size != record['size_bytes']:
+            raise EvidenceError('Evidence size does not match the record.')
+        binding = {'schema': 'atharnex.signaltrace.verify-progress.v1', 'boot': boot.read_text().strip(),
+                   'file': str(Path(path).resolve()), 'identity': list(_file_identity(metadata)),
+                   'record_sha256': record['record_sha256']}
+        first = 0
+        if state_path.exists():
+            saved = load_json(state_path)
+            progress = saved.get('progress') if isinstance(saved, dict) else None
+            mac = saved.get('mac') if isinstance(saved, dict) else None
+            if not isinstance(progress, dict) or not isinstance(mac, str) or not hmac.compare_digest(
+                    _progress_mac(progress, key), mac):
+                raise EvidenceError('Verification progress authentication failed.')
+            first = progress.get('next_chunk')
+            if type(first) is not int or not 0 <= first <= len(hashes) or progress != {**binding, 'next_chunk': first}:
+                raise EvidenceError('File, record or Linux boot identity changed; use a fresh state file.')
+        end = len(hashes) if max_chunks is None else min(first + max_chunks, len(hashes))
+        stream.seek(first * CHUNK_SIZE)
+        for index in range(first, end):
+            chunk = stream.read(min(CHUNK_SIZE, metadata.st_size - index * CHUNK_SIZE))
+            if hashlib.sha256(chunk).hexdigest() != hashes[index]:
+                raise EvidenceError(f'Evidence chunk {index} does not match the trusted record.')
+            if (index + 1) % 16 == 0 and index + 1 != end:
+                if _file_identity(os.fstat(stream.fileno())) != _file_identity(metadata):
+                    raise EvidenceError('Evidence changed during verification.')
+                _save_progress(state_path, {**binding, 'next_chunk': index + 1}, key)
+    _save_progress(state_path, {**binding, 'next_chunk': end}, key)
+    return {'verified': end == len(hashes), 'resumed_chunks': first,
+            'newly_verified_chunks': end - first, 'total_chunks': len(hashes),
+            'method': 'trusted per-chunk SHA-256'}
+
+
 def _write_report(report, output):
     encoded = (json.dumps(report, indent=2, ensure_ascii=False, allow_nan=False) + '\n').encode('utf-8')
     if len(encoded) > MAX_REPORT_BYTES:
@@ -411,15 +492,37 @@ def main() -> None:
     resume = sub.add_parser('resume-copy', help='Complete and verify a dedicated partial evidence copy')
     for argument in ('source', 'destination', 'record'):
         resume.add_argument(argument)
-    for command in (a, b, c, resume):
+    a.add_argument('--chunk-hashes', action='store_true', help='Include chunk hashes for resumable verification')
+    keygen = sub.add_parser('init-progress-key')
+    keygen.add_argument('output', type=Path)
+    progress = sub.add_parser('verify-resumable')
+    for argument in ('file', 'record', 'state', 'key'):
+        progress.add_argument(argument, type=Path)
+    progress.add_argument('--max-chunks', type=int)
+    for command in (a, b, c, resume, progress):
         command.add_argument('--large-files', action='store_true',
                              help='Allow local evidence files up to 1 GiB each')
     args = parser.parse_args()
     max_bytes = MAX_LOCAL_EVIDENCE_BYTES if getattr(args, 'large_files', False) else MAX_EVIDENCE_BYTES
     try:
         if args.command == 'inspect':
-            result = inspect_file(args.file, evidence_label=args.label, acquisition_note=args.note, max_bytes=max_bytes)
+            result = inspect_file(args.file, evidence_label=args.label, acquisition_note=args.note, max_bytes=max_bytes, include_chunks=args.chunk_hashes)
             _write_report(result, args.output)
+        elif args.command == 'init-progress-key':
+            with os.fdopen(os.open(args.output, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'wb') as stream:
+                stream.write(os.urandom(32))
+        elif args.command == 'verify-resumable':
+            if args.state.resolve() in {args.record.resolve(), args.key.resolve()}:
+                raise EvidenceError('State must be separate from the record and state key.')
+            with _stable_evidence(args.key, max_bytes=32) as (stream, metadata):
+                if metadata.st_mode & 0o077:
+                    raise EvidenceError('State key must be private to the operator.')
+                key = stream.read(33)
+            result = verify_with_progress(args.file, load_json(args.record), args.state, key,
+                                           max_bytes=max_bytes, max_chunks=args.max_chunks)
+            _write_report(result, None)
+            if not result['verified']:
+                raise SystemExit(3)
         elif args.command == 'resume-copy':
             _write_report(resume_evidence_copy(args.source, args.destination, load_json(args.record),
                                                max_bytes=max_bytes), None)

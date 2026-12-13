@@ -255,3 +255,34 @@ def test_copy_resumes_and_checks_prefix_and_final_digest(tmp_path):
     assert destination.read_bytes() == b'bad'
     with pytest.raises(EvidenceError, match='Invalid partial copy'):
         resume_evidence_copy(source, source, record)
+
+
+@pytest.mark.skipif(not Path('/proc/sys/kernel/random/boot_id').is_file(), reason='Linux boot identity required')
+def test_resumable_verification_rejects_changed_file_and_forged_progress(tmp_path):
+    from signaltrace import CHUNK_SIZE, verify_with_progress
+
+    source = tmp_path / 'original.bin'
+    source.write_bytes(b'x' * CHUNK_SIZE + b'final chunk')
+    record = inspect_file(source, include_chunks=True)
+    state = tmp_path / 'progress.json'
+    key = b'k' * 32
+    partial = verify_with_progress(source, record, state, key, max_chunks=1)
+    assert partial['verified'] is False
+    assert partial['newly_verified_chunks'] == 1
+    genuine = state.read_bytes()
+    document = json.loads(genuine)
+    document['progress']['next_chunk'] = 2
+    state.write_text(json.dumps(document))
+    with pytest.raises(EvidenceError, match='authentication failed'):
+        verify_with_progress(source, record, state, key)
+    state.write_bytes(genuine)
+    with pytest.raises(EvidenceError, match='authentication failed'):
+        verify_with_progress(source, record, state, b'q' * 32)
+    final = verify_with_progress(source, record, state, key)
+    assert final['verified'] and final['resumed_chunks'] == 1 and final['newly_verified_chunks'] == 1
+    with source.open('r+b') as evidence:
+        evidence.write(b'y')
+    with pytest.raises(EvidenceError, match='identity changed'):
+        verify_with_progress(source, record, state, key)
+    with pytest.raises(EvidenceError, match='chunk 0'):
+        verify_with_progress(source, record, tmp_path / 'fresh.json', key)
