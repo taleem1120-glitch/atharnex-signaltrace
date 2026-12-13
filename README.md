@@ -1,4 +1,4 @@
-# ATHARNEX SignalTrace v0.2.7
+# ATHARNEX SignalTrace v0.2.8
 
 **Evidence integrity and defensive digital-file triage — research prototype.** This is an improved release, **not** a validated forensic product, manipulation detector, or legal chain-of-custody certificate.
 
@@ -30,7 +30,7 @@ Requires Python 3.10+. Build the CLI wheel from a local checkout using
 setuptools 77 or later. Install the resulting wheel into a clean environment:
 
 ```bash
-python -m pip install --no-index dist/atharnex_signaltrace-0.2.7-py3-none-any.whl
+python -m pip install --no-index dist/atharnex_signaltrace-0.2.8-py3-none-any.whl
 signaltrace inspect /path/to/evidence.bin --output record.json
 signaltrace verify /path/to/evidence.bin record.json
 ```
@@ -184,3 +184,19 @@ attests that the checkpoint existed by the observed time and evaluates
 key policy at that time. It is not proof of the exact signing instant,
 an RFC 3161 timestamp, or historical validation of a recipient receipt.
 The ordinary current-trust verification path still rejects inactive keys.
+
+### Review a historically witnessed recipient receipt
+
+The witness can sign an observation of both signatures as one transaction
+using an independent operator identity and key. Both registered signing
+keys must be valid at the observation time.
+
+```sh
+signaltrace-checkpoint attest-receipt audit.json trust.json SCOPE checkpoint.json case.json receipt.json witness-encrypted.pem receipt-observation.json --expected-head RETAINED_HEAD
+signaltrace-checkpoint verify-historical-receipt audit.json updated-trust.json SCOPE checkpoint.json case.json receipt.json receipt-observation.json --expected-head RETAINED_HEAD --expected-registry-sha256 RETAINED_POLICY_DIGEST
+```
+
+The observation binds the exact checkpoint and recipient receipt. It proves
+they existed by the witness's stated time under the pinned trust policy.
+It does not establish separate exact signing times or recheck current
+evidence bytes. Preserve the original evidence for such a recheck.

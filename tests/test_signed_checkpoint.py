@@ -213,3 +213,59 @@ def test_historical_checkpoint_requires_pinned_policy_and_independent_witness():
             check(registry=[history[0], {**witness_entry, 'status': 'revoked'}])
         with pytest.raises(EvidenceError):
             verify_checkpoint(audit, checkpoint, 'case-1', history, expected_head=head)
+
+
+def test_historical_receipt_checks_both_keys_at_independent_observation(tmp_path):
+    from datetime import datetime, timezone
+    from unittest.mock import patch
+    from signaltrace import build_case_manifest, canonical_json, inspect_file
+    from signed_checkpoint import accept_handoff, attest_receipt, verify_historical_receipt, verify_receipt
+
+    class FixedTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, 13, 9, tzinfo=timezone.utc)
+
+    original = tmp_path / 'original.bin'
+    original.write_bytes(b'fixture')
+    manifest = build_case_manifest('case-1', [inspect_file(original)])
+    audit = build_audit([{'action': 'transfer', 'case_manifest_sha256': manifest['manifest_sha256']}])
+    head = audit['head_sha256']
+    sender, sender_entry = provision('sender')
+    recipient, recipient_entry = provision('recipient')
+    witness, witness_entry = provision('witness')
+    recipient_entry['role'] = 'receipt_signer'
+    witness_entry['role'] = 'time_witness'
+    live = [sender_entry, recipient_entry, witness_entry]
+    for entry in live:
+        entry.update(valid_from='2026-12-01T00:00:00Z', valid_until='2027-01-01T00:00:00Z')
+    checkpoint = sign_checkpoint(audit, 'case-1', sender, live)
+    receipt = accept_handoff(audit, checkpoint, 'case-1', live, manifest, tmp_path, recipient,
+                             expected_head=head)
+
+    with patch('signed_checkpoint.datetime', FixedTime):
+        proof = attest_receipt(audit, checkpoint, 'case-1', live, manifest, receipt, witness,
+                               expected_head=head)
+        history = [{**sender_entry, 'status': 'retired'},
+                   {**recipient_entry, 'status': 'revoked', 'revoked_at': '2026-12-14T00:00:00Z'},
+                   witness_entry]
+
+        def check(registry=history, observed=proof, received=receipt):
+            return verify_historical_receipt(
+                audit, checkpoint, 'case-1', registry, manifest, received, observed,
+                expected_head=head, expected_registry_sha256=sha256(canonical_json(registry)).hexdigest(),
+            )
+
+        assert check()['historical_receipt_verified']
+        with pytest.raises(EvidenceError, match='exact signed'):
+            check(received={**receipt, 'recipient_operator_id': 'altered'})
+        with pytest.raises(EvidenceError):
+            check(registry=[history[0], {**history[1], 'revoked_at': '2026-12-12T00:00:00Z'}, witness_entry])
+        with pytest.raises(EvidenceError):
+            check(registry=[{**history[0], 'valid_until': '2026-12-13T09:00:00Z'}, history[1], witness_entry])
+        with pytest.raises(EvidenceError, match='separate trusted'):
+            attest_receipt(audit, checkpoint, 'case-1',
+                           [sender_entry, recipient_entry, {**witness_entry, 'operator_id': 'recipient'}],
+                           manifest, receipt, witness, expected_head=head)
+        with pytest.raises(EvidenceError):
+            verify_receipt(audit, checkpoint, 'case-1', history, manifest, receipt, expected_head=head)

@@ -123,10 +123,10 @@ def _verify_signature(document, expected, key):
         raise EvidenceError('Checkpoint signature verification failed.') from error
 
 
-def _verify_transfer(log, checkpoint, scope, registry, manifest, expected_head):
+def _verify_transfer(log, checkpoint, scope, registry, manifest, expected_head, *, observed=None):
     if expected_head is None:
         raise EvidenceError('An independently retained audit head is required.')
-    signer = verify_checkpoint(log, checkpoint, scope, registry, expected_head=expected_head)
+    signer = _verify_checkpoint_at(log, checkpoint, scope, registry, expected_head, observed)
     if not verify_case_manifest(manifest):
         raise EvidenceError('Invalid case manifest.')
     event = log['entries'][-1]['event']
@@ -172,10 +172,14 @@ def accept_handoff(log, checkpoint, scope, registry, manifest, directory, privat
 
 def verify_receipt(log, checkpoint, scope, registry, manifest, receipt, *, expected_head):
     sender = _verify_transfer(log, checkpoint, scope, registry, manifest, expected_head)
+    return _verify_bound_receipt(checkpoint, scope, registry, manifest, receipt, sender)
+
+
+def _verify_bound_receipt(checkpoint, scope, registry, manifest, receipt, sender, *, observed=None):
     if not isinstance(receipt, dict):
         raise EvidenceError('Invalid receipt.')
     fingerprint = receipt.get('recipient_key_id')
-    receiver, key = _trusted_entry(registry, fingerprint, scope, role='receipt_signer')
+    receiver, key = _trusted_entry(registry, fingerprint, scope, role='receipt_signer', observed=observed)
     expected = _receipt_body(checkpoint, manifest, sender, receiver, fingerprint)
     body = {name: value for name, value in receipt.items() if name != 'signature'}
     if canonical_json(body) != canonical_json(expected):
@@ -184,8 +188,8 @@ def verify_receipt(log, checkpoint, scope, registry, manifest, receipt, *, expec
     return expected
 
 
-def _observation_body(checkpoint, scope, witness, key_id, observed_at):
-    return {
+def _observation_body(checkpoint, scope, witness, key_id, observed_at, receipt=None):
+    body = {
         'schema': 'atharnex.signaltrace.time-observation.v1',
         'scope': scope,
         'checkpoint_sha256': sha256(canonical_json(checkpoint)).hexdigest(),
@@ -193,6 +197,10 @@ def _observation_body(checkpoint, scope, witness, key_id, observed_at):
         'witness_key_id': key_id,
         'observed_at': observed_at,
     }
+    if receipt is not None:
+        body['schema'] = 'atharnex.signaltrace.receipt-time-observation.v1'
+        body['receipt_sha256'] = sha256(canonical_json(receipt)).hexdigest()
+    return body
 
 
 def _require_independent_witness(signer, witness, key_id):
@@ -216,6 +224,16 @@ def attest_checkpoint(log, checkpoint, scope, registry, private_key, *, expected
 
 def verify_historical_checkpoint(log, checkpoint, scope, registry, observation, *,
                                  expected_head, expected_registry_sha256):
+    at, witness, key_id = _verify_observation(checkpoint, scope, registry, observation,
+                                             expected_head, expected_registry_sha256)
+    signer = _verify_checkpoint_at(log, checkpoint, scope, registry, expected_head, at)
+    _require_independent_witness(signer, witness, key_id)
+    return {'historical_checkpoint_verified': True, 'observed_at': observation['observed_at'],
+            'witness_operator_id': witness['operator_id'], 'checkpoint': signer}
+
+
+def _verify_observation(checkpoint, scope, registry, observation, expected_head,
+                        expected_registry_sha256, *, receipt=None):
     if expected_head is None or not isinstance(observation, dict):
         raise EvidenceError('A retained audit head and signed observation are required.')
     if sha256(canonical_json(registry)).hexdigest() != expected_registry_sha256:
@@ -227,15 +245,45 @@ def verify_historical_checkpoint(log, checkpoint, scope, registry, observation, 
     key_id = observation.get('witness_key_id')
     witness, pub = _trusted_entry(registry, key_id, scope, role='time_witness')
     _trusted_entry(registry, key_id, scope, role='time_witness', observed=at)
-    expected = _observation_body(checkpoint, scope, witness, key_id, observed_at)
+    expected = _observation_body(checkpoint, scope, witness, key_id, observed_at, receipt)
     body = {name: value for name, value in observation.items() if name != 'signature'}
     if canonical_json(body) != canonical_json(expected):
         raise EvidenceError('Observation does not bind the exact signed checkpoint.')
     _verify_signature(observation, expected, pub)
-    signer = _verify_checkpoint_at(log, checkpoint, scope, registry, expected_head, at)
-    _require_independent_witness(signer, witness, key_id)
-    return {'historical_checkpoint_verified': True, 'observed_at': observed_at,
-            'witness_operator_id': witness['operator_id'], 'checkpoint': signer}
+    return at, witness, key_id
+
+
+def attest_receipt(log, checkpoint, scope, registry, manifest, receipt, private_key, *, expected_head):
+    if not isinstance(private_key, Ed25519PrivateKey):
+        raise EvidenceError('An Ed25519 witness key is required.')
+    at = datetime.now(timezone.utc).replace(microsecond=0)
+    sender = _verify_transfer(log, checkpoint, scope, registry, manifest, expected_head)
+    recipient = _verify_bound_receipt(checkpoint, scope, registry, manifest, receipt, sender)
+    _trusted_entry(registry, sender['key_id'], scope, observed=at)
+    _trusted_entry(registry, recipient['recipient_key_id'], scope, role='receipt_signer', observed=at)
+    fingerprint = _fingerprint(private_key.public_key())
+    witness, _ = _trusted_entry(registry, fingerprint, scope, role='time_witness')
+    _trusted_entry(registry, fingerprint, scope, role='time_witness', observed=at)
+    _require_independent_witness(sender, witness, fingerprint)
+    _require_independent_witness({'key_id': recipient['recipient_key_id'],
+                                  'operator_id': recipient['recipient_operator_id']}, witness, fingerprint)
+    body = _observation_body(checkpoint, scope, witness, fingerprint, at.strftime('%Y-%m-%dT%H:%M:%SZ'), receipt)
+    return {**body, 'signature': base64.b64encode(private_key.sign(canonical_json(body))).decode('ascii')}
+
+
+def verify_historical_receipt(log, checkpoint, scope, registry, manifest, receipt, observation, *,
+                              expected_head, expected_registry_sha256):
+    if not isinstance(receipt, dict):
+        raise EvidenceError('Invalid receipt.')
+    at, witness, key_id = _verify_observation(checkpoint, scope, registry, observation,
+                                             expected_head, expected_registry_sha256, receipt=receipt)
+    sender = _verify_transfer(log, checkpoint, scope, registry, manifest, expected_head, observed=at)
+    recipient = _verify_bound_receipt(checkpoint, scope, registry, manifest, receipt, sender, observed=at)
+    _require_independent_witness(sender, witness, key_id)
+    _require_independent_witness({'key_id': recipient['recipient_key_id'],
+                                  'operator_id': recipient['recipient_operator_id']}, witness, key_id)
+    return {'historical_receipt_verified': True, 'observed_at': observation['observed_at'],
+            'witness_operator_id': witness['operator_id'], 'receipt': recipient}
 
 
 def _read_signing_key(path):
@@ -282,12 +330,15 @@ def main():
             command.add_argument('new_receipt', type=Path)
         elif action == 'verify-receipt':
             command.add_argument('receipt')
-    for action in ('attest-checkpoint', 'verify-historical'):
+    for action in ('attest-checkpoint', 'verify-historical', 'attest-receipt', 'verify-historical-receipt'):
         command = sub.add_parser(action)
         for arg in ('audit', 'registry', 'scope', 'checkpoint'):
             command.add_argument(arg)
         command.add_argument('--expected-head', required=True)
-        if action == 'attest-checkpoint':
+        if action.endswith('receipt'):
+            command.add_argument('manifest')
+            command.add_argument('receipt')
+        if action.startswith('attest-'):
             command.add_argument('encrypted_private_key', type=Path)
             command.add_argument('new_observation', type=Path)
         else:
@@ -311,6 +362,18 @@ def main():
                 log, load_json(args.checkpoint), args.scope, registry, load_json(args.observation),
                 expected_head=args.expected_head, expected_registry_sha256=args.expected_registry_sha256)
             print(json.dumps(result))
+        elif args.command in ('attest-receipt', 'verify-historical-receipt'):
+            common = (log, load_json(args.checkpoint), args.scope, registry,
+                      load_json(args.manifest), load_json(args.receipt))
+            if args.command == 'attest-receipt':
+                observation = attest_receipt(*common, _read_signing_key(args.encrypted_private_key),
+                                             expected_head=args.expected_head)
+                _save_signed(observation, args.new_observation)
+            else:
+                result = verify_historical_receipt(
+                    *common, load_json(args.observation), expected_head=args.expected_head,
+                    expected_registry_sha256=args.expected_registry_sha256)
+                print(json.dumps(result))
         elif args.command in ('verify-handoff', 'accept-handoff', 'verify-receipt'):
             checkpoint = load_json(args.checkpoint)
             manifest = load_json(args.manifest)
