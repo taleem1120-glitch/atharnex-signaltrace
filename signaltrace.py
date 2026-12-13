@@ -17,7 +17,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-VERSION = '0.2.1'
+VERSION = '0.2.2'
 CHUNK_SIZE = 1024 * 1024
 MAX_EVIDENCE_BYTES = 256 * 1024 * 1024
 MAX_MANIFEST_ITEMS = 1000

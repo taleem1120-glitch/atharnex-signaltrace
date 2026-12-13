@@ -13,7 +13,7 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 
-from signaltrace import EvidenceError, _stable_evidence, canonical_json, load_json, verify_audit
+from signaltrace import EvidenceError, _stable_evidence, canonical_json, load_json, verify_audit, verify_case_manifest, verify_case_files
 
 SCHEMA = 'atharnex.signaltrace.signed-checkpoint.v1'
 IDENTIFIER = re.compile(r'[A-Za-z0-9][A-Za-z0-9._:-]{0,119}\Z')
@@ -92,6 +92,22 @@ def verify_checkpoint(log, checkpoint, scope, registry, *, expected_head=None):
     return expected
 
 
+def review_handoff(log, checkpoint, scope, registry, manifest, directory, *, expected_head):
+    """Verify the signed transfer event binds this exact case to its received files."""
+    if expected_head is None:
+        raise EvidenceError('An independently retained audit head is required.')
+    signer = verify_checkpoint(log, checkpoint, scope, registry, expected_head=expected_head)
+    if not verify_case_manifest(manifest):
+        raise EvidenceError('Invalid case manifest.')
+    event = log['entries'][-1]['event']
+    if (event.get('action') != 'transfer'
+            or event.get('case_manifest_sha256') != manifest['manifest_sha256']):
+        raise EvidenceError('Signed transfer does not bind this case manifest.')
+    verification = verify_case_files(manifest, directory)
+    return {'verified': verification['files_verified'], 'checkpoint': signer,
+            'case_manifest_sha256': manifest['manifest_sha256'], **verification}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest='command', required=True)
@@ -107,6 +123,10 @@ def main():
     verification.add_argument('scope')
     verification.add_argument('checkpoint')
     verification.add_argument('--expected-head')
+    handoff = sub.add_parser('verify-handoff')
+    for arg in ('audit', 'registry', 'scope', 'checkpoint', 'manifest', 'evidence_dir'):
+        handoff.add_argument(arg)
+    handoff.add_argument('--expected-head', required=True)
     args = parser.parse_args()
     try:
         log = load_json(args.audit)
@@ -124,6 +144,13 @@ def main():
             with args.new_checkpoint.open('x', encoding='utf-8') as output:
                 json.dump(document, output, indent=2)
                 output.write('\n')
+        elif args.command == 'verify-handoff':
+            result = review_handoff(log, load_json(args.checkpoint), args.scope, registry,
+                                    load_json(args.manifest), args.evidence_dir,
+                                    expected_head=args.expected_head)
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+            if not result['verified']:
+                raise SystemExit(1)
         else:
             result = verify_checkpoint(log, load_json(args.checkpoint), args.scope, registry,
                                        expected_head=args.expected_head)

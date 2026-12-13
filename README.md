@@ -1,4 +1,4 @@
-# ATHARNEX SignalTrace v0.2.1
+# ATHARNEX SignalTrace v0.2.2
 
 **Evidence integrity and defensive digital-file triage — research prototype.** This is an improved release, **not** a validated forensic product, manipulation detector, or legal chain-of-custody certificate.
 
@@ -30,7 +30,7 @@ Requires Python 3.10+. Build the CLI wheel from a local checkout using
 setuptools 77 or later. Install the resulting wheel into a clean environment:
 
 ```bash
-python -m pip install --no-index dist/atharnex_signaltrace-0.2.1-py3-none-any.whl
+python -m pip install --no-index dist/atharnex_signaltrace-0.2.2-py3-none-any.whl
 signaltrace inspect /path/to/evidence.bin --output record.json
 signaltrace verify /path/to/evidence.bin record.json
 ```
@@ -107,3 +107,16 @@ Share the audit head through a trusted separate channel or sign the
 checkpoint using the signing extra. Event authorship and acquisition facts
 are supplied by the operator. Building an audit does not authenticate them.
 The output commands refuse to overwrite files.
+
+To review a signed handoff, end the signed audit with a transfer event
+whose `case_manifest_sha256` is the digest from the case manifest.
+Retain the latest audit head and the trusted operator registry separately
+from the transferred files. Then run:
+
+```sh
+signaltrace-checkpoint verify-handoff audit.json trust.json SCOPE checkpoint.json case.json originals/ --expected-head TRUSTED_HEAD_SHA256
+```
+
+The command verifies the signature, requires the retained head, matches
+the final transfer event to the manifest, and checks every original.
+The original files go in a dedicated flat directory.

@@ -92,3 +92,29 @@ def test_sign_cli_uses_encrypted_key_and_preserves_existing_checkpoint(tmp_path,
         main()
     assert failure.value.code == 1
     assert output.read_bytes() == original
+
+
+def test_handoff_binds_signed_transfer_to_case_and_received_bytes(tmp_path):
+    from signaltrace import build_case_manifest, inspect_file
+    from signed_checkpoint import review_handoff
+
+    source = tmp_path / 'sample.bin'
+    source.write_bytes(b'original bytes')
+    record = inspect_file(source)
+    manifest = build_case_manifest('case-1', [record])
+    log = build_audit([{'action': 'collect'}, {'action': 'transfer',
+                        'case_manifest_sha256': manifest['manifest_sha256']}])
+    key, entry = provision('examiner-a')
+    checkpoint = sign_checkpoint(log, 'case-1', key, [entry])
+    def review(document):
+        return review_handoff(log, checkpoint, 'case-1', [entry], document,
+                              tmp_path, expected_head=log['head_sha256'])
+
+    assert review(manifest)['verified']
+    substitute = build_case_manifest('replaced-case', [record])
+    with pytest.raises(EvidenceError, match='does not bind'):
+        review(substitute)
+    source.write_bytes(b'changed bytes')
+    assert not review(manifest)['verified']
+    source.unlink()
+    assert review(manifest)['files'][0]['status'] == 'missing'
