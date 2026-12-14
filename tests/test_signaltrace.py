@@ -69,6 +69,22 @@ def test_invalid_audit_types_fail():
 def test_manifest_valid(sample):
     case=build_case_manifest('CASE-A',[inspect_file(sample)])
     assert verify_case_manifest(case)
+
+
+def test_case_verification_rejects_directory_changes_during_read(sample, monkeypatch):
+    import signaltrace
+
+    manifest = build_case_manifest("CASE-STABLE", [inspect_file(sample)])
+    original_verify = signaltrace.verify_record
+
+    def verify_then_change(path, record, **kwargs):
+        result = original_verify(path, record, **kwargs)
+        sample.with_name("late-file.txt").write_text("synthetic addition")
+        return result
+
+    monkeypatch.setattr(signaltrace, "verify_record", verify_then_change)
+    with pytest.raises(EvidenceError, match="directory changed"):
+        signaltrace.verify_case_files(manifest, sample.parent)
 def test_manifest_tamper_fails(sample):
     case=build_case_manifest('CASE-A',[inspect_file(sample)])
     case['evidence_records'][0]['sha256']='0'*64

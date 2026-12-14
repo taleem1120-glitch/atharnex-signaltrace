@@ -265,8 +265,13 @@ def verify_case_files(manifest, directory, *, max_bytes=MAX_EVIDENCE_BYTES):
     if not verify_case_manifest(manifest):
         raise EvidenceError('Case manifest checksum or records are invalid.')
     root = Path(directory)
-    if root.is_symlink() or not root.is_dir():
+    try:
+        root_metadata = root.lstat()
+    except FileNotFoundError:
+        raise EvidenceError('Evidence directory must be a local directory, not a symlink.') from None
+    if not stat.S_ISDIR(root_metadata.st_mode):
         raise EvidenceError('Evidence directory must be a local directory, not a symlink.')
+    directory_identity = _file_identity(root_metadata)
     names = {}
     for record in manifest['evidence_records']:
         name = record.get('original_filename')
@@ -295,6 +300,12 @@ def verify_case_files(manifest, directory, *, max_bytes=MAX_EVIDENCE_BYTES):
         except (EvidenceError, OSError):
             status = 'missing' if not (root / name).exists() and not (root / name).is_symlink() else 'unreadable'
         files.append({'filename': name, 'status': status})
+    try:
+        final_identity = _file_identity(root.lstat())
+    except FileNotFoundError:
+        final_identity = None
+    if final_identity != directory_identity:
+        raise EvidenceError('Evidence directory changed during verification.')
     return {'manifest_verified': True, 'files_verified': not unexpected and all(
         item['status'] == 'match' for item in files), 'files': files,
         'unexpected_entries': sorted(unexpected)}
