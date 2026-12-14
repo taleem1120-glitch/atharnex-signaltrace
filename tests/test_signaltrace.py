@@ -123,6 +123,22 @@ def test_duplicate_json_fields_rejected(tmp_path):
         load_json(path)
 
 
+def test_reports_reject_path_changes_during_read(tmp_path, monkeypatch):
+    path = tmp_path / 'report.json'
+    replacement = tmp_path / 'replacement.json'
+    path.write_text('{"report": 1}')
+    replacement.write_text('{"report": 2}')
+    lstat = Path.lstat
+    inspected = iter((lstat(path), lstat(path), lstat(replacement)))
+
+    def changing_lstat(entry):
+        return next(inspected) if entry == path else lstat(entry)
+
+    monkeypatch.setattr(Path, 'lstat', changing_lstat)
+    with pytest.raises(EvidenceError, match='changed during collection'):
+        load_json(path)
+
+
 def test_cli_will_not_overwrite_evidence_or_existing_reports(sample, tmp_path, monkeypatch):
     from signaltrace import main
 

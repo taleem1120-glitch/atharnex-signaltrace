@@ -332,16 +332,10 @@ def _finite_json_float(value):
 
 
 def load_json(path: str | Path) -> Any:
-    p = _regular_path(path)
-    flags = (os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0)
-             | getattr(os, 'O_NONBLOCK', 0) | getattr(os, 'O_BINARY', 0))
-    with os.fdopen(os.open(p, flags), 'rb') as stream:
-        info = os.fstat(stream.fileno())
-        if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_REPORT_BYTES:
-            raise EvidenceError('Expected a regular JSON report within the byte limit.')
+    with _stable_evidence(path, max_bytes=MAX_REPORT_BYTES) as (stream, info):
         data = stream.read(MAX_REPORT_BYTES + 1)
-    if len(data) > MAX_REPORT_BYTES:
-        raise EvidenceError('JSON report exceeds limit.')
+        if len(data) != info.st_size:
+            raise EvidenceError('JSON report changed size while being read.')
     try:
         return json.loads(data.decode('utf-8'), object_pairs_hook=_unique_json_fields,
                           parse_constant=_reject_json_constant, parse_float=_finite_json_float)
